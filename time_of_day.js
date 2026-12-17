@@ -7,6 +7,7 @@ let sessionArchives = null; // oldest -> newest
 let sessionGames = [];
 let sessionArchivesLoaded = 0;
 let sessionUsername = "";
+let sessionGeneration = 0;
 
 function getUsernameFromUrl() {
   const params = new URLSearchParams(window.location.search);
@@ -183,6 +184,7 @@ function updateStatusText() {
 }
 
 async function loadArchivesForUser(username) {
+  const generation = ++sessionGeneration;
   el("status").textContent = "Loading archives...";
   el("todChart").style.display = "none";
   el("tod-empty").style.display = "none";
@@ -193,8 +195,10 @@ async function loadArchivesForUser(username) {
   sessionUsername = username;
   try {
     const res = await fetch(`https://api.chess.com/pub/player/${encodeURIComponent(username)}/games/archives`);
+    if (generation !== sessionGeneration) return;
     if (!res.ok) throw new Error("Could not fetch archives: " + res.status);
     const data = await res.json();
+    if (generation !== sessionGeneration) return;
     const archives = ensureCurrentMonthArchive(data.archives || [], username);
     if (!archives || archives.length === 0) throw new Error("No archives found for user.");
     const { games, archivesLoaded } = await loadRecentGamesFromArchives(fetch, archives, {
@@ -202,6 +206,7 @@ async function loadArchivesForUser(username) {
       minArchives: MIN_ARCHIVES_TO_LOAD,
       maxArchives: MAX_ARCHIVES_TO_LOAD,
     });
+    if (generation !== sessionGeneration) return;
     sessionArchives = archives;
     sessionGames = games;
     sessionArchivesLoaded = archivesLoaded;
@@ -209,26 +214,31 @@ async function loadArchivesForUser(username) {
     updateLoadMoreButton();
     renderChart(sessionGames, username);
   } catch (err) {
+    if (generation !== sessionGeneration) return;
     el("status").textContent = "Error: " + (err instanceof Error ? err.message : String(err));
   }
 }
 
 async function loadAdditionalDays() {
   if (!sessionArchives || sessionArchivesLoaded >= sessionArchives.length) return;
+  const generation = sessionGeneration;
   const btn = el("loadMoreBtn");
   btn.disabled = true;
   btn.textContent = "Loading...";
   try {
     const url = sessionArchives[sessionArchives.length - 1 - sessionArchivesLoaded];
     const res = await fetch(url);
+    if (generation !== sessionGeneration) return;
     if (!res.ok) throw new Error("Could not fetch archive: " + res.status);
     const data = await res.json();
+    if (generation !== sessionGeneration) return;
     sessionGames = sessionGames.concat(data && Array.isArray(data.games) ? data.games : []);
     sessionArchivesLoaded++;
     updateStatusText();
     updateLoadMoreButton();
     renderChart(sessionGames, sessionUsername);
   } catch (err) {
+    if (generation !== sessionGeneration) return;
     el("status").textContent = "Error: " + (err instanceof Error ? err.message : String(err));
     updateLoadMoreButton();
   }
