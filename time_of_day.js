@@ -157,13 +157,26 @@ function renderChart(games, username) {
       const text = iv.kind === "move"
         ? `Daily move ~${fmtTod(iv.from + MOVE_MARK_SECONDS / 2)}`
         : `${iv.label}: ${fmtTod(iv.from)}–${fmtTod(iv.to)}`;
+      b.tabIndex = 0;
+      b.setAttribute("role", "img");
+      b.setAttribute("aria-label", `${label.textContent}: ${text}`);
+      b.addEventListener("focus", () => {
+        const rect = b.getBoundingClientRect();
+        tip.textContent = text;
+        tip.style.display = "block";
+        tip.style.left = (rect.left + 12) + "px";
+        tip.style.top = (rect.bottom + 12) + "px";
+      });
+      b.addEventListener("blur", () => { tip.style.display = "none"; });
       b.addEventListener("mousemove", (e) => {
         tip.textContent = text;
         tip.style.display = "block";
         tip.style.left = (e.clientX + 12) + "px";
         tip.style.top = (e.clientY + 12) + "px";
       });
-      b.addEventListener("mouseleave", () => { tip.style.display = "none"; });
+      b.addEventListener("mouseleave", () => {
+        if (document.activeElement !== b) tip.style.display = "none";
+      });
       track.appendChild(b);
     }
     row.appendChild(label);

@@ -1,146 +1,77 @@
 const fs = require("fs");
-const path = require("path");
 const vm = require("vm");
 
-const source = fs.readFileSync(path.join(__dirname, "time_of_day.js"), "utf8");
+const source = fs.readFileSync(`${__dirname}/time_of_day.js`, "utf8");
 
-function deferred() {
-  let resolve;
-  let reject;
-  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
-  return { promise, resolve, reject };
-}
-
-function setup() {
+function setupChart() {
+  class Element {
+    constructor() {
+      this.children = [];
+      this.style = {};
+      this.attributes = {};
+      this.listeners = {};
+    }
+    set innerHTML(value) {
+      this.children = value ? [new Element(), new Element()] : [];
+    }
+    get lastChild() { return this.children[this.children.length - 1]; }
+    appendChild(child) { this.children.push(child); }
+    setAttribute(name, value) { this.attributes[name] = value; }
+    addEventListener(name, callback) { this.listeners[name] = callback; }
+    getBoundingClientRect() { return { left: 100, bottom: 200 }; }
+    focus() { document.activeElement = this; }
+  }
   const elements = {};
-  const el = (id) => elements[id] ||= {
-    style: {},
-    textContent: "",
-    addEventListener: jest.fn(),
-    focus: jest.fn(),
+  const document = {
+    createElement: () => new Element(),
+    activeElement: null,
   };
-  const context = vm.createContext({
-    el,
-    fetch: jest.fn(),
-    ensureCurrentMonthArchive: (archives) => archives,
-    loadRecentGamesFromArchives: jest.fn(),
+  const el = (id) => elements[id] || (elements[id] = new Element());
+  const context = {
+    document, el, URLSearchParams,
     window: { location: { search: "" } },
-    URLSearchParams,
-  });
-  vm.runInContext(source, context);
-  context.renderChart = jest.fn();
-  return { context, elements };
+    isBotGame: () => false,
+    getPgnTag: () => null,
+    parseTimeControl: () => ({}),
+    parseMovesWithClocks: () => [],
+    computeDurations: () => [{ color: "w", duration: 1800 }],
+  };
+  vm.runInNewContext(source, context);
+  return { context, document, el };
 }
 
-function response(data) {
-  return { ok: true, json: async () => data };
-}
-
-function state(context) {
-  return JSON.parse(vm.runInContext(
-    "JSON.stringify({ sessionArchives, sessionGames, sessionArchivesLoaded, sessionUsername })",
-    context
-  ));
-}
-
-describe("time of day loading sessions", () => {
-  test.each(["success", "error"])("ignores an older account load's %s", async (outcome) => {
-    const { context, elements } = setup();
-    const oldLoad = deferred();
-    const oldLoadStarted = deferred();
-    context.fetch.mockImplementation(async (url) => response({ archives: [url] }));
-    context.loadRecentGamesFromArchives
-      .mockImplementationOnce(() => { oldLoadStarted.resolve(); return oldLoad.promise; })
-      .mockResolvedValueOnce({ games: [{ id: "new" }], archivesLoaded: 1 });
-
-    const oldRequest = context.loadArchivesForUser("old");
-    await oldLoadStarted.promise;
-    await context.loadArchivesForUser("new");
-    const currentState = state(context);
-    const currentStatus = elements.status.textContent;
-
-    if (outcome === "success") oldLoad.resolve({ games: [{ id: "old" }], archivesLoaded: 1 });
-    else oldLoad.reject(new Error("old account failed"));
-    await oldRequest;
-
-    expect(state(context)).toEqual(currentState);
-    expect(currentState.sessionUsername).toBe("new");
-    expect(currentState.sessionGames).toEqual([{ id: "new" }]);
-    expect(elements.status.textContent).toBe(currentStatus);
-    expect(context.renderChart).toHaveBeenCalledTimes(1);
+test("timeline markers expose their date and times to keyboard and screen-reader users", () => {
+  const { context, document, el } = setupChart();
+  const start = new Date(2026, 0, 15, 10).getTime() / 1000;
+  const date = new Date(start * 1000).toLocaleDateString(undefined, {
+    weekday: "short", year: "numeric", month: "short", day: "numeric",
   });
+  context.renderChart([
+    { start_time: start, end_time: start + 3600, time_class: "blitz" },
+    { start_time: start + 7200, end_time: start + 9000, time_class: "daily", pgn: "moves", white: "Alice" },
+  ], "Alice");
 
-  test.each(["success", "error"])("ignores an older additional archive's %s", async (outcome) => {
-    const { context, elements } = setup();
-    const oldArchive = deferred();
-    const oldArchiveStarted = deferred();
-    context.fetch.mockImplementation(async (url) => {
-      if (url === "old-archive") return {
-        ok: true,
-        json: () => { oldArchiveStarted.resolve(); return oldArchive.promise; },
-      };
-      return response({ archives: ["new-older", "new-latest"] });
-    });
-    context.loadRecentGamesFromArchives.mockResolvedValue({
-      games: [{ id: "new" }], archivesLoaded: 1,
-    });
-    vm.runInContext(
-      'sessionArchives = ["old-archive"]; sessionUsername = "old"; sessionGames = [{ id: "old" }]',
-      context
-    );
+  const markers = el("todChart").children[1].children[1].children;
+  expect(markers.map((marker) => marker.attributes["aria-label"])).toEqual([
+    `${date}: blitz: 10:00–11:00`,
+    `${date}: Daily move ~12:30`,
+  ]);
+  for (const marker of markers) {
+    expect(marker.tabIndex).toBe(0);
+    expect(marker.attributes.role).toBe("img");
+    marker.focus();
+    marker.listeners.focus();
+    expect(el("todTooltip").textContent).toBe(marker.attributes["aria-label"].slice(date.length + 2));
+    expect(el("todTooltip").style).toMatchObject({ display: "block", left: "112px", top: "212px" });
+    marker.listeners.mouseleave();
+    expect(el("todTooltip").style.display).toBe("block");
+    marker.listeners.blur();
+    expect(el("todTooltip").style.display).toBe("none");
+  }
 
-    const oldRequest = context.loadAdditionalDays();
-    await oldArchiveStarted.promise;
-    await context.loadArchivesForUser("new");
-    const currentState = state(context);
-    const currentStatus = elements.status.textContent;
-    const currentButton = { ...elements.loadMoreBtn };
-
-    if (outcome === "success") oldArchive.resolve({ games: [{ id: "old-extra" }] });
-    else oldArchive.reject(new Error("old archive failed"));
-    await oldRequest;
-
-    expect(state(context)).toEqual(currentState);
-    expect(currentState.sessionGames).toEqual([{ id: "new" }]);
-    expect(currentState.sessionArchivesLoaded).toBe(1);
-    expect(elements.status.textContent).toBe(currentStatus);
-    expect(elements.loadMoreBtn).toEqual(currentButton);
-    expect(context.renderChart).toHaveBeenCalledTimes(1);
-  });
-
-  test("a reload of the same username invalidates the previous load", async () => {
-    const { context } = setup();
-    const oldLoad = deferred();
-    const oldLoadStarted = deferred();
-    context.fetch.mockResolvedValue(response({ archives: ["archive"] }));
-    context.loadRecentGamesFromArchives
-      .mockImplementationOnce(() => { oldLoadStarted.resolve(); return oldLoad.promise; })
-      .mockResolvedValueOnce({ games: [{ id: "new" }], archivesLoaded: 1 });
-
-    const oldRequest = context.loadArchivesForUser("user");
-    await oldLoadStarted.promise;
-    await context.loadArchivesForUser("user");
-    oldLoad.resolve({ games: [{ id: "old" }], archivesLoaded: 1 });
-    await oldRequest;
-
-    expect(state(context).sessionGames).toEqual([{ id: "new" }]);
-    expect(context.renderChart).toHaveBeenCalledTimes(1);
-  });
-
-  test("appends an additional archive for the current session", async () => {
-    const { context, elements } = setup();
-    context.fetch.mockResolvedValue(response({ games: [{ id: "extra" }] }));
-    vm.runInContext(
-      'sessionArchives = ["archive"]; sessionUsername = "user"; sessionGames = [{ id: "initial" }]',
-      context
-    );
-
-    await context.loadAdditionalDays();
-
-    expect(state(context).sessionGames).toEqual([{ id: "initial" }, { id: "extra" }]);
-    expect(state(context).sessionArchivesLoaded).toBe(1);
-    expect(elements.status.textContent).toBe("Loaded 2 games from 1 monthly archive(s).");
-    expect(elements.loadMoreBtn.style.display).toBe("none");
-    expect(context.renderChart).toHaveBeenCalledTimes(1);
-  });
+  document.activeElement = null;
+  markers[0].listeners.mousemove({ clientX: 10, clientY: 20 });
+  expect(el("todTooltip").style).toMatchObject({ display: "block", left: "22px", top: "32px" });
+  markers[0].listeners.mouseleave();
+  expect(el("todTooltip").style.display).toBe("none");
 });

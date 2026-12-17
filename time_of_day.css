@@ -8,6 +8,7 @@
 }
 .tod-block { position: absolute; top: 0; height: 100%; background: #2b9cff; opacity: 0.8; border-radius: 2px; min-width: 2px; }
 .tod-move { position: absolute; top: 0; height: 100%; background: #e0a020; opacity: 0.85; min-width: 3px; }
+.tod-block:focus-visible, .tod-move:focus-visible { outline: 2px solid #222; outline-offset: 2px; z-index: 1; }
 .tod-axis .tod-track { background: none; height: 18px; }
 .tod-tick { position: absolute; top: 0; font-size: 0.7rem; color: #666; transform: translateX(-50%); }
 .tod-tooltip {
