@@ -1,0 +1,16 @@
+#loadMoreBtn { align-self: flex-start; }
+.tod-chart { margin-top: 16px; overflow-x: auto; }
+.tod-row { display: flex; align-items: center; height: 22px; min-width: 600px; }
+.tod-label { flex: 0 0 110px; font-size: 0.8rem; color: #555; white-space: nowrap; }
+.tod-track {
+  position: relative; flex: 1; height: 16px; background: #f3f3f3; border-radius: 2px;
+  background-image: repeating-linear-gradient(to right, transparent 0, transparent calc(100% / 24 - 1px), #ddd calc(100% / 24 - 1px), #ddd calc(100% / 24));
+}
+.tod-block { position: absolute; top: 0; height: 100%; background: #2b9cff; opacity: 0.8; border-radius: 2px; min-width: 2px; }
+.tod-move { position: absolute; top: 0; height: 100%; background: #e0a020; opacity: 0.85; min-width: 3px; }
+.tod-axis .tod-track { background: none; height: 18px; }
+.tod-tick { position: absolute; top: 0; font-size: 0.7rem; color: #666; transform: translateX(-50%); }
+.tod-tooltip {
+  position: fixed; display: none; pointer-events: none; z-index: 10; background: #222; color: #fff;
+  padding: 4px 8px; border-radius: 4px; font-size: 0.8rem;
+}
