@@ -59,10 +59,6 @@ function getMyDailyMoveTimes(game, username, start, end) {
     t += Math.max(0, m.duration);
     if (m.color === myColor) times.push(Math.min(t, end || t));
   }
-  // The final move ends the game, so anchor it to the recorded end time.
-  if (end && moves.length && moves[moves.length - 1].color === myColor && times.length) {
-    times[times.length - 1] = end;
-  }
   return times;
 }
 
