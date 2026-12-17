@@ -55,7 +55,7 @@ function getMyDailyMoveTimes(game, username, start, end) {
   const times = [];
   let t = start;
   for (const m of moves) {
-    if (!Number.isFinite(m.duration)) continue;
+    if (!Number.isFinite(m.duration)) return times;
     t += Math.max(0, m.duration);
     if (m.color === myColor) times.push(Math.min(t, end || t));
   }
