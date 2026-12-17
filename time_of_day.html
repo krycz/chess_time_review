@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Chess.com Time of Day Timeline</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="time_of_day.css" />
+</head>
+<body>
+  <div class="title-row">
+    <h1>Time of Day</h1>
+    <div class="controls-input-group title-row-controls">
+      <input id="username" type="text" aria-label="Chess.com username" placeholder="chess.com username" value="" />
+      <button id="loadGamesBtn"><span class="btn-full">Load recent games</span><span class="btn-short">Load</span></button>
+    </div>
+  </div>
+  <div class="controls-stack">
+    <span id="status" class="small"></span>
+    <button id="loadMoreBtn" style="display:none">Load additional days</button>
+  </div>
+
+  <div class="legend">
+    <span class="legend-item"><span class="legend-swatch" style="background:#2b9cff"></span>Live/rapid/blitz game (start to end)</span>
+    <span class="legend-item"><span class="legend-swatch" style="background:#e0a020"></span>Move in a daily game</span>
+  </div>
+
+  <div id="tod-empty" style="display:none">No games found in loaded archives.</div>
+  <div id="todChart" class="tod-chart" style="display:none"></div>
+  <div id="todTooltip" class="tod-tooltip"></div>
+
+  <script src="utils.js"></script>
+  <script src="time_of_day.js"></script>
+</body>
+</html>
