@@ -72,22 +72,42 @@ function startOfLocalDay(ts) {
   return d;
 }
 
+function localTimeSeconds(ts) {
+  const d = new Date(ts * 1000);
+  return d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds();
+}
+
 // Returns Map<dayKey, {date, intervals: [{from, to, kind, label}]}> where from/to
-// are seconds since local midnight. Intervals crossing midnight are split.
+// are local wall-clock seconds. Intervals crossing midnight or an offset change are split.
 function buildDayIntervals(games, username) {
   const days = new Map();
-  function add(startTs, endTs, kind, label) {
+  function add(startTs, endTs, kind, label, moveTs) {
     let cur = startTs;
     while (cur < endTs) {
       const dayStart = startOfLocalDay(cur);
-      const next = new Date(dayStart);
-      next.setDate(next.getDate() + 1);
+      const next = new Date(dayStart.getFullYear(), dayStart.getMonth(), dayStart.getDate() + 1);
       const dayEnd = Math.floor(next.getTime() / 1000);
-      const dayStartTs = Math.floor(dayStart.getTime() / 1000);
-      const segEnd = Math.min(endTs, dayEnd);
+      let segEnd = Math.min(endTs, dayEnd);
+      const offset = new Date(cur * 1000).getTimezoneOffset();
+      let probe = cur;
+      while (probe < segEnd - 1) {
+        const nextProbe = Math.min(probe + 3600, segEnd - 1);
+        if (new Date(nextProbe * 1000).getTimezoneOffset() !== offset) {
+          let low = probe, high = nextProbe;
+          while (high - low > 1) {
+            const mid = Math.floor((low + high) / 2);
+            if (new Date(mid * 1000).getTimezoneOffset() === offset) low = mid;
+            else high = mid;
+          }
+          segEnd = high;
+          break;
+        }
+        probe = nextProbe;
+      }
       const key = dayStart.getFullYear() + "-" + String(dayStart.getMonth() + 1).padStart(2, "0") + "-" + String(dayStart.getDate()).padStart(2, "0");
       if (!days.has(key)) days.set(key, { date: dayStart, intervals: [] });
-      days.get(key).intervals.push({ from: cur - dayStartTs, to: segEnd - dayStartTs, kind, label, ts: cur });
+      const from = localTimeSeconds(cur);
+      days.get(key).intervals.push({ from, to: from + segEnd - cur, kind, label, ts: cur, moveTs });
       cur = segEnd;
     }
   }
@@ -97,7 +117,7 @@ function buildDayIntervals(games, username) {
     if (g.time_class === "daily") {
       const start = getGameStart(g);
       for (const t of getMyDailyMoveTimes(g, username, start, end)) {
-        add(t - MOVE_MARK_SECONDS / 2, t + MOVE_MARK_SECONDS / 2, "move", "Daily move");
+        add(t - MOVE_MARK_SECONDS / 2, t + MOVE_MARK_SECONDS / 2, "move", "Daily move", t);
       }
     } else {
       const start = getGameStart(g);
@@ -155,7 +175,7 @@ function renderChart(games, username) {
       b.style.left = (iv.from / DAY_SECONDS * 100) + "%";
       b.style.width = ((iv.to - iv.from) / DAY_SECONDS * 100) + "%";
       const text = iv.kind === "move"
-        ? `Daily move ~${fmtTod(iv.from + MOVE_MARK_SECONDS / 2)}`
+        ? `Daily move ~${fmtTod(localTimeSeconds(iv.moveTs))}`
         : `${iv.label}: ${fmtTod(iv.from)}–${fmtTod(iv.to)}`;
       b.tabIndex = 0;
       b.setAttribute("role", "img");
