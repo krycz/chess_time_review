@@ -41,7 +41,7 @@ This is a static web app — no build step is required.
    ```bash
    python3 -m http.server
    ```
-2. Open `http://localhost:8000/index.html` in your browser.
+2. Open the served `index.html` URL shown by your server (for example, `http://localhost:8080/index.html` with `http-server` or `http://localhost:8000/index.html` with Python).
 3. Enter a Chess.com username and click **Load recent games**.
 
 ## Project Structure

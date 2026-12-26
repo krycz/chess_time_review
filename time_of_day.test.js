@@ -1,36 +1,60 @@
 const fs = require("fs");
+const path = require("path");
 const vm = require("vm");
 const { execFileSync } = require("child_process");
 
-const source = fs.readFileSync(`${__dirname}/time_of_day.js`, "utf8");
+const utils = require("./utils.js");
+const source = fs.readFileSync(path.join(__dirname, "time_of_day.js"), "utf8");
 
 function setupChart() {
   class Element {
-    constructor() {
+    constructor(tagName) {
+      this.tagName = (tagName || "div").toLowerCase();
       this.children = [];
       this.style = {};
       this.attributes = {};
       this.listeners = {};
+      this.classList = {
+        add: () => {},
+        toggle: () => {},
+      };
     }
     set innerHTML(value) {
-      this.children = value ? [new Element(), new Element()] : [];
+      this.children = value ? [new Element("div"), new Element("div")] : [];
     }
-    get lastChild() { return this.children[this.children.length - 1]; }
-    appendChild(child) { this.children.push(child); }
-    setAttribute(name, value) { this.attributes[name] = value; }
-    addEventListener(name, callback) { this.listeners[name] = callback; }
-    getBoundingClientRect() { return { left: 100, bottom: 200 }; }
-    focus() { document.activeElement = this; }
+    get lastChild() {
+      return this.children[this.children.length - 1];
+    }
+    appendChild(child) {
+      this.children.push(child);
+    }
+    setAttribute(name, value) {
+      this.attributes[name] = value;
+    }
+    addEventListener(name, callback) {
+      this.listeners[name] = callback;
+    }
+    getBoundingClientRect() {
+      return { left: 100, bottom: 200, width: 80, height: 24 };
+    }
+    focus() {
+      document.activeElement = this;
+    }
   }
   const elements = {};
   const document = {
-    createElement: () => new Element(),
+    createElement: (tag) => new Element(tag),
+    querySelectorAll: () => [],
     activeElement: null,
   };
-  const el = (id) => elements[id] || (elements[id] = new Element());
+  const el = (id) => elements[id] || (elements[id] = new Element("div"));
   const context = {
-    document, el, URLSearchParams,
-    window: { location: { search: "" } },
+    ...utils,
+    document,
+    el,
+    fetch: () => Promise.resolve({ ok: true, status: 200, json: async () => ({}) }),
+    URLSearchParams,
+    window: { location: { search: "" }, innerWidth: 1000, innerHeight: 800 },
     isBotGame: () => false,
     getPgnTag: () => null,
     parseTimeControl: () => ({}),
@@ -41,28 +65,48 @@ function setupChart() {
   return { context, document, el };
 }
 
-test("timeline markers expose their date and times to keyboard and screen-reader users", () => {
+test("timeline markers render as accessible <a> links when linkable and role=img when non-linkable", () => {
   const { context, document, el } = setupChart();
   const start = new Date(2026, 0, 15, 10).getTime() / 1000;
   const date = new Date(start * 1000).toLocaleDateString(undefined, {
     weekday: "short", year: "numeric", month: "short", day: "numeric",
   });
   context.renderChart([
-    { start_time: start, end_time: start + 3600, time_class: "blitz" },
-    { start_time: start + 7200, end_time: start + 9000, time_class: "daily", pgn: "moves", white: "Alice" },
+    {
+      start_time: start,
+      end_time: start + 3600,
+      time_class: "blitz",
+      url: "https://www.chess.com/game/live/12345",
+      white: { username: "Alice", result: "win" },
+      black: { username: "Bob", result: "resigned" },
+    },
+    {
+      start_time: start + 7200,
+      end_time: start + 9000,
+      time_class: "daily",
+      pgn: "moves",
+      white: "Alice",
+      black: "Carol",
+    },
   ], "Alice");
 
   const markers = el("todChart").children[1].children[1].children;
-  expect(markers.map((marker) => marker.attributes["aria-label"])).toEqual([
-    `${date}: blitz: 10:00–11:00`,
-    `${date}: Daily move ~12:30`,
-  ]);
+  expect(markers).toHaveLength(2);
+
+  // Live game has an ID -> rendered as native <a href="..."> link
+  expect(markers[0].tagName).toBe("a");
+  expect(markers[0].href).toBe("index.html?user=Alice&game=live%2F12345");
+  expect(markers[0].attributes["aria-label"]).toBe(
+    `${date}: blitz: 10:00–11:00 (vs Bob, win) — review move times`
+  );
+
+  // Daily game with end_time also receives an ID -> native <a> link
+  expect(markers[1].tagName).toBe("a");
+  expect(markers[1].attributes["aria-label"]).toContain(`${date}: Daily move ~12:30 (vs Carol)`);
+
   for (const marker of markers) {
-    expect(marker.tabIndex).toBe(0);
-    expect(marker.attributes.role).toBe("img");
     marker.focus();
     marker.listeners.focus();
-    expect(el("todTooltip").textContent).toBe(marker.attributes["aria-label"].slice(date.length + 2));
     expect(el("todTooltip").style).toMatchObject({ display: "block", left: "112px", top: "212px" });
     marker.listeners.mouseleave();
     expect(el("todTooltip").style.display).toBe("block");
@@ -77,11 +121,29 @@ test("timeline markers expose their date and times to keyboard and screen-reader
   expect(el("todTooltip").style.display).toBe("none");
 });
 
+test("non-linkable markers fall back to focusable role=img and fmtTod formats 24:00 at day end", () => {
+  const { context, el } = setupChart();
+  const start = new Date(2026, 0, 15, 23, 30).getTime() / 1000;
+  // Daily game without end_time / url / id -> buildGameReviewUrl returns null
+  context.renderChart([
+    { start_time: start, time_class: "daily", pgn: "moves", white: "Alice", black: "Bob" },
+  ], "Alice");
+
+  const markers = el("todChart").children[1].children[1].children;
+  expect(markers[0].tagName).toBe("div");
+  expect(markers[0].tabIndex).toBe(0);
+  expect(markers[0].attributes.role).toBe("img");
+  expect(context.fmtTod(86400, true)).toBe("24:00");
+  expect(context.fmtTod(0, false)).toBe("00:00");
+});
+
 test("timeline uses local wall time across daylight-saving transitions and midnight", () => {
   const script = `
     const fs = require("fs");
+    const path = require("path");
     const vm = require("vm");
-    const source = fs.readFileSync(${JSON.stringify(`${__dirname}/time_of_day.js`)}, "utf8");
+    const utils = require(${JSON.stringify(path.join(__dirname, "utils.js"))});
+    const source = fs.readFileSync(${JSON.stringify(path.join(__dirname, "time_of_day.js"))}, "utf8");
     const setupChart = ${setupChart.toString()};
     const { context, el } = setupChart();
     const ts = (s) => Date.parse(s) / 1000;
@@ -91,7 +153,7 @@ test("timeline uses local wall time across daylight-saving transitions and midni
     context.renderChart([{
       start_time: ts("2026-03-08T06:30:00Z"),
       end_time: ts("2026-03-08T07:00:00Z"),
-      time_class: "daily", pgn: "moves", white: "Alice"
+      time_class: "daily", pgn: "moves", white: "Alice", black: "Bob"
     }], "Alice");
     const markers = el("todChart").children[1].children[1].children;
     console.log(JSON.stringify({

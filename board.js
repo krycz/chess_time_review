@@ -21,9 +21,22 @@ function pieceToUnicode(piece) {
   return piece && map[piece.type] ? map[piece.type][piece.color] : "";
 }
 
+const PIECE_NAMES = {
+  p: "pawn",
+  r: "rook",
+  n: "knight",
+  b: "bishop",
+  q: "queen",
+  k: "king",
+};
+
 function fileRankToSquare(file, rank) {
   // file=1..8 => a..h
   return String.fromCharCode(96 + file) + rank;
+}
+
+function isValidSquare(square) {
+  return typeof square === "string" && /^[a-h][1-8]$/.test(square);
 }
 
 // Current board orientation: "w" means white at bottom (default), "b" means black at bottom.
@@ -43,10 +56,9 @@ function setBoardOrientation(orientation) {
 // Convert an algebraic square (e.g. "e4") into 0-100 percentage coordinates
 // on an 8x8 grid, independent of DOM layout measurements.
 function squareToPercentCoords(square, orientationOverride) {
-  if (!square || square.length < 2) return null;
+  if (!isValidSquare(square)) return null;
   const file = square.charCodeAt(0) - 97; // 0 (a) .. 7 (h)
   const rank = parseInt(square.slice(1), 10); // 1..8
-  if (isNaN(file) || isNaN(rank) || file < 0 || file > 7 || rank < 1 || rank > 8) return null;
   const orient = orientationOverride === "w" || orientationOverride === "b"
     ? orientationOverride
     : boardOrientation;
@@ -107,6 +119,14 @@ function buildCapturedInline(capturedCounts, capturedPieceColor, advantagePoints
   return wrap;
 }
 
+function clearPlayerBars() {
+  if (typeof document === "undefined") return;
+  const topBar = document.getElementById("topPlayerBar");
+  const bottomBar = document.getElementById("bottomPlayerBar");
+  if (topBar) topBar.innerHTML = "";
+  if (bottomBar) bottomBar.innerHTML = "";
+}
+
 // Render orientation-aware top (opponent) and bottom (player) bars with names, ratings,
 // captured pieces, material delta, and remaining clock.
 function renderPlayerBars(chessInstance, opts) {
@@ -117,14 +137,7 @@ function renderPlayerBars(chessInstance, opts) {
 
   const options = opts || {};
   const playerInfo = options.playerInfo || {};
-  const capturedFn = typeof getCapturedPieces === "function"
-    ? getCapturedPieces
-    : require("./utils.js").getCapturedPieces;
-  const fmtFn = typeof fmtSeconds === "function"
-    ? fmtSeconds
-    : require("./utils.js").fmtSeconds;
-
-  const { capturedByWhite, capturedByBlack, delta } = capturedFn(
+  const { capturedByWhite, capturedByBlack, delta } = getCapturedPieces(
     chessInstance,
     options.initialBoard
   );
@@ -137,6 +150,7 @@ function renderPlayerBars(chessInstance, opts) {
     main.className = "player-bar-main";
 
     const pieceIcon = document.createElement("span");
+    pieceIcon.setAttribute("aria-hidden", "true");
     pieceIcon.textContent = sideColor === "w" ? "♔" : "♚";
     main.appendChild(pieceIcon);
 
@@ -161,15 +175,23 @@ function renderPlayerBars(chessInstance, opts) {
 
     barEl.appendChild(main);
 
-    if (Number.isFinite(info.clockSec) && !info.hideClock) {
-      const clk = document.createElement("span");
-      clk.className = "player-clock";
-      if (Number.isFinite(info.lowClockThreshold) && info.clockSec <= info.lowClockThreshold) {
-        clk.classList.add("player-clock-low");
+    if (!info.hideClock) {
+      if (Number.isFinite(info.clockSec)) {
+        const clk = document.createElement("span");
+        clk.className = "player-clock";
+        if (Number.isFinite(info.lowClockThreshold) && info.clockSec <= info.lowClockThreshold) {
+          clk.classList.add("player-clock-low");
+        }
+        clk.textContent = fmtSeconds(info.clockSec);
+        clk.title = "Remaining clock";
+        barEl.appendChild(clk);
+      } else if (info.showUnknownClock) {
+        const clk = document.createElement("span");
+        clk.className = "player-clock";
+        clk.textContent = "--:--";
+        clk.title = "Clock unknown";
+        barEl.appendChild(clk);
       }
-      clk.textContent = fmtFn(info.clockSec);
-      clk.title = "Remaining clock";
-      barEl.appendChild(clk);
     }
   }
 
@@ -203,16 +225,24 @@ function drawBoard(chessInstance, orientation, opts) {
     const tr = document.createElement("tr");
     for (const file of files) {
       const td = document.createElement("td");
-      const isLight = (file + rank) % 2 === 0;
+      // Standard chessboard coloring: a1 (1+1=2) is dark, h1 (8+1=9) is light.
+      const isLight = (file + rank) % 2 === 1;
       td.className = isLight ? "light" : "dark";
+      const sqName = fileRankToSquare(file, rank);
       const piece = board[8 - rank][file - 1];
       if (piece) {
         const span = document.createElement("span");
         span.className = "piece " + (piece.color === "w" ? "piece-white" : "piece-black");
+        span.setAttribute("aria-hidden", "true");
         span.textContent = pieceToUnicode(piece);
         td.appendChild(span);
+        const colorName = piece.color === "w" ? "White" : "Black";
+        const pieceName = PIECE_NAMES[piece.type] || "piece";
+        td.setAttribute("aria-label", `${colorName} ${pieceName} on ${sqName}`);
+      } else {
+        td.setAttribute("aria-label", sqName);
       }
-      td.dataset.square = fileRankToSquare(file, rank);
+      td.dataset.square = sqName;
       tr.appendChild(td);
     }
     boardEl.appendChild(tr);
@@ -233,11 +263,11 @@ function highlightSquares(fromSquare, toSquare) {
   boardEl.querySelectorAll("td.highlight-from, td.highlight-to").forEach((td) => {
     td.classList.remove("highlight-from", "highlight-to");
   });
-  if (fromSquare) {
+  if (isValidSquare(fromSquare)) {
     const fromTd = boardEl.querySelector('td[data-square="' + fromSquare + '"]');
     if (fromTd) fromTd.classList.add("highlight-from");
   }
-  if (toSquare) {
+  if (isValidSquare(toSquare)) {
     const toTd = boardEl.querySelector('td[data-square="' + toSquare + '"]');
     if (toTd) toTd.classList.add("highlight-to");
   }
@@ -297,10 +327,12 @@ if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     pieceToUnicode,
     fileRankToSquare,
+    isValidSquare,
     getBoardOrientation,
     setBoardOrientation,
     squareToPercentCoords,
     squareCenter,
+    clearPlayerBars,
     renderPlayerBars,
     drawBoard,
     highlightSquares,

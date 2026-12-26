@@ -2,6 +2,9 @@
 .github
 .gitignore
 .assetsignore
+.DS_Store
+.env*
+coverage
 node_modules
 package.json
 package-lock.json

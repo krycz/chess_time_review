@@ -55,60 +55,113 @@ function fmtSeconds(s) {
 
 // Parse clock "D:HH:MM:SS", "H:MM:SS", "MM:SS" or "SS.s" to seconds.
 function parseClockToSeconds(s) {
-  if (!s) return null;
-  const rawParts = s.split(":");
-  if (rawParts.some((part) => part === "")) return null;
+  if (typeof s !== "string") return null;
+  const trimmed = s.trim();
+  if (!trimmed || trimmed.startsWith("-")) return null;
+  const rawParts = trimmed.split(":");
+  if (rawParts.length === 0 || rawParts.length > 4) return null;
+  if (rawParts.some((part) => part.trim() === "" || part.trim().startsWith("-"))) return null;
   const parts = rawParts.map((p) => Number(p));
-  if (parts.some((part) => !Number.isFinite(part))) return null;
+  if (parts.some((part) => !Number.isFinite(part) || part < 0)) return null;
   if (parts.length === 4) return parts[0] * 86400 + parts[1] * 3600 + parts[2] * 60 + parts[3];
   if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
   if (parts.length === 2) return parts[0] * 60 + parts[1];
-  return parts[0] || 0;
+  return parts[0];
 }
 
 // Parse a chess.com/PGN TimeControl string into { initial, increment } in seconds.
 // Supported formats:
 //  - "600"        -> 600s, no increment
-//  - "600+5"      -> 600s initial, 5s increment per move
+//  - "600+5"      -> 600s initial, 5s increment per move (supports fractional increments like "180+0.5")
 //  - "1/259200"   -> daily/correspondence: N days per move (converted to seconds), no increment
 // Returns { initial: number|null, increment: number }
 function parseTimeControl(tc) {
-  if (!tc) return { initial: null, increment: 0 };
+  if (!tc || typeof tc !== "string") return { initial: null, increment: 0 };
   if (tc.indexOf("/") > -1) {
     const [, secondsStr] = tc.split("/");
-    const seconds = parseInt(secondsStr, 10);
-    return { initial: Number.isFinite(seconds) ? seconds : null, increment: 0 };
+    const seconds = Number(secondsStr);
+    return { initial: Number.isFinite(seconds) && seconds >= 0 ? seconds : null, increment: 0 };
   }
   if (tc.indexOf("+") > -1) {
     const [initStr, incStr] = tc.split("+");
-    const initial = parseInt(initStr, 10);
-    const increment = parseInt(incStr, 10);
+    const initial = Number(initStr);
+    const increment = Number(incStr);
     return {
-      initial: Number.isFinite(initial) ? initial : null,
-      increment: Number.isFinite(increment) ? increment : 0,
+      initial: Number.isFinite(initial) && initial >= 0 ? initial : null,
+      increment: Number.isFinite(increment) && increment >= 0 ? increment : 0,
     };
   }
-  const initial = parseInt(tc, 10);
-  return { initial: Number.isFinite(initial) ? initial : null, increment: 0 };
+  const initial = Number(tc);
+  return { initial: Number.isFinite(initial) && initial >= 0 ? initial : null, increment: 0 };
 }
 
-// Extract tag value from PGN tags (handles escaped quotes and regex-safe tag names).
+// Extract only the leading PGN header tag section (stops at the first non-tag line / movetext).
+function extractPgnHeaderBlock(pgn) {
+  if (!pgn || typeof pgn !== "string") return "";
+  const lines = pgn.split(/\r?\n/);
+  const headerLines = [];
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed === "") {
+      if (headerLines.length > 0) break;
+      continue;
+    }
+    if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+      headerLines.push(trimmed);
+    } else {
+      break;
+    }
+  }
+  return headerLines.join("\n");
+}
+
+// Extract tag value from PGN header tags only (never scans movetext comments).
 function getPgnTag(pgn, tag) {
   if (!pgn || !tag) return null;
+  const headerBlock = extractPgnHeaderBlock(pgn);
+  if (!headerBlock) return null;
   const escapedTag = String(tag).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const re = new RegExp("\\[" + escapedTag + '\\s+"((?:\\\\.|[^"\\\\])*)"\\]');
-  const m = pgn.match(re);
+  const re = new RegExp("^\\[" + escapedTag + '\\s+"((?:\\\\.|[^"\\\\])*)"\\]$', "m");
+  const m = headerBlock.match(re);
   if (!m || !m[1]) return null;
   return m[1].replace(/\\(["\\])/g, "$1");
 }
 
 // Parse PGN UTC date + time tags (e.g. Date/StartTime, UTCDate/UTCTime, EndDate/EndTime) to Unix seconds.
+// Validates calendar boundaries so invalid dates like 2026.02.31 return null instead of rolling over.
 function parsePgnTimestamp(pgn, dateTag, timeTag) {
   const d = getPgnTag(pgn, dateTag);
   const t = getPgnTag(pgn, timeTag);
   if (!d || !t || /\?/.test(d) || /\?/.test(t)) return null;
-  const ts = Math.floor(Date.parse(d.replace(/\./g, "-") + "T" + t + "Z") / 1000);
-  return Number.isFinite(ts) ? ts : null;
+  const dm = d.trim().match(/^(\d{4})[.-](\d{1,2})[.-](\d{1,2})$/);
+  const tm = t.trim().match(/^(\d{1,2}):(\d{1,2})(?::(\d{1,2})(?:\.\d+)?)?$/);
+  if (!dm || !tm) return null;
+
+  const year = Number(dm[1]);
+  const month = Number(dm[2]);
+  const day = Number(dm[3]);
+  const hour = Number(tm[1]);
+  const minute = Number(tm[2]);
+  const second = tm[3] !== undefined ? Number(tm[3]) : 0;
+
+  if (
+    month < 1 || month > 12 ||
+    day < 1 || day > 31 ||
+    hour > 23 || minute > 59 || second > 59
+  ) {
+    return null;
+  }
+
+  const ms = Date.UTC(year, month - 1, day, hour, minute, second);
+  const check = new Date(ms);
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return Math.floor(ms / 1000);
 }
 
 // Determine a game's start timestamp in Unix seconds (UTC).
@@ -137,10 +190,26 @@ function getGameEndTime(game) {
   return parsePgnTimestamp(pgn, "EndDate", "EndTime");
 }
 
-// Extract the Chess.com URL for a game from PGN [Link "..."] or game.url.
+// Validate that an external game URL uses http(s) on chess.com (blocks javascript:, data:, and open redirects).
+function sanitizeChessComUrl(rawUrl) {
+  if (typeof rawUrl !== "string") return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+    const host = parsed.hostname.toLowerCase();
+    if (host !== "chess.com" && !host.endsWith(".chess.com")) return null;
+    return parsed.href;
+  } catch (_e) {
+    return null;
+  }
+}
+
+// Extract the validated Chess.com URL for a game from PGN [Link "..."] or game.url.
 function getGameUrl(game) {
   if (!game) return null;
-  return getPgnTag(game.pgn || "", "Link") || game.url || null;
+  return sanitizeChessComUrl(getPgnTag(game.pgn || "", "Link")) || sanitizeChessComUrl(game.url);
 }
 
 // Extract a stable, URL-friendly identifier for a game (e.g. "live/123456" or "daily/98765").
@@ -155,7 +224,8 @@ function getGameId(game) {
   }
   if (game.uuid) return String(game.uuid);
   if (game.id != null) return String(game.id);
-  if (game.end_time) return String(game.end_time);
+  const endTs = getGameEndTime(game);
+  if (Number.isFinite(endTs)) return String(endTs);
   return null;
 }
 
@@ -166,7 +236,9 @@ function matchesGameId(game, targetId) {
   if (!cleanTarget) return false;
   const id = getGameId(game);
   if (id && id.toLowerCase() === cleanTarget) return true;
-  if (id && id.includes("/") && id.split("/").pop() === cleanTarget) return true;
+  if (!cleanTarget.includes("/") && id && id.includes("/") && id.split("/").pop() === cleanTarget) {
+    return true;
+  }
   const url = getGameUrl(game);
   if (url && url.toLowerCase() === cleanTarget) return true;
   if (game.uuid && String(game.uuid).toLowerCase() === cleanTarget) return true;
@@ -255,8 +327,8 @@ function getOutcomeForColor(game, myColor) {
 function getOutcomeClass(game, username) {
   if (!game) return "unknown";
   const perspective = getGamePerspective(game, username);
-  const effectiveColor = perspective.myColor || "b";
-  return getOutcomeForColor(game, effectiveColor);
+  if (!perspective.myColor) return "unknown";
+  return getOutcomeForColor(game, perspective.myColor);
 }
 
 function getOutcomeEmoji(game, myColor) {
@@ -289,13 +361,13 @@ function isBotGame(game) {
 function getGameTypeLabel(game) {
   const timeClass = (game && game.time_class) || "";
   const tc = (game && game.time_control) || "";
-  const emojiMap = {
+  const emojiMap = Object.assign(Object.create(null), {
     bullet: "🚀",
     blitz: "⚡",
     rapid: "⏱️",
     daily: "📅",
-  };
-  const emoji = emojiMap[timeClass] || "♟️";
+  });
+  const emoji = Object.prototype.hasOwnProperty.call(emojiMap, timeClass) ? emojiMap[timeClass] : "♟️";
 
   if (!tc) return emoji;
 
@@ -306,34 +378,37 @@ function getGameTypeLabel(game) {
     const days = initial / 86400;
     const daysStr = Number.isInteger(days) ? days : days.toFixed(1);
     return `${emoji} ${daysStr}d/move`;
-  } else {
-    const minutes = initial / 60;
-    const minStr = Number.isInteger(minutes) ? minutes : minutes.toFixed(1);
-    return `${emoji} ${minStr}+${increment}`;
   }
+  const minutes = initial / 60;
+  const minStr = Number.isInteger(minutes) ? minutes : minutes.toFixed(1);
+  return `${emoji} ${minStr}+${increment}`;
 }
 
 // Describe how a game was won or lost for a player.
 // Examples: "Won by checkmate", "Lost on time", "Won by resignation".
 function getGameResultMethod(myResult, oppResult, outcome) {
-  const resultMethods = {
+  const resultMethods = Object.assign(Object.create(null), {
     checkmated: "by checkmate",
     resigned: "by resignation",
     timeout: "on time",
     abandoned: "by abandonment",
-  };
+  });
 
   const isWin = outcome === "win" || myResult === "win" || LOSS_RESULTS.has(oppResult);
   const isLoss = outcome === "loss" || LOSS_RESULTS.has(myResult) || oppResult === "win";
 
   if (!isWin && !isLoss) return null;
 
-  const cause = resultMethods[oppResult] || resultMethods[myResult];
+  const cause =
+    (Object.prototype.hasOwnProperty.call(resultMethods, oppResult) && resultMethods[oppResult]) ||
+    (Object.prototype.hasOwnProperty.call(resultMethods, myResult) && resultMethods[myResult]) ||
+    null;
   const verb = isWin ? "Won" : "Lost";
   return cause ? `${verb} ${cause}` : null;
 }
 
 // Strip PGN sideline variations `(...)` and `;` line comments while keeping `{...}` comments intact.
+// Inserts whitespace at outer variation boundaries so `1. e4(1. d4 d5)e5` does not glue into `e4e5`.
 function stripPgnVariationsAndLineComments(text) {
   let out = "";
   let inBrace = false;
@@ -351,7 +426,6 @@ function stripPgnVariationsAndLineComments(text) {
         inBrace = true;
         out += ch;
       } else {
-        // Skip braced comment inside a variation
         const closeIdx = text.indexOf("}", i + 1);
         if (closeIdx === -1) break;
         i = closeIdx;
@@ -366,11 +440,13 @@ function stripPgnVariationsAndLineComments(text) {
       continue;
     }
     if (ch === "(") {
+      if (parenDepth === 0) out += " ";
       parenDepth++;
       continue;
     }
     if (ch === ")") {
       if (parenDepth > 0) parenDepth--;
+      if (parenDepth === 0) out += " ";
       continue;
     }
     if (parenDepth === 0) {
@@ -393,9 +469,10 @@ function parseMovesWithClocks(pgn) {
 
   // Tokenize:
   // - brace comments "{...}" (including clock annotations like "{[%clk 0:05:00]}" or multi-tag comments)
-  // - move number tokens "1." or "1..." (or attached like "1.e4" split safely)
-  // - SAN / NAG / result tokens
-  const tokenRe = /\{[^}]*\}|\d+\.+|(?:[^\s{}]+)/g;
+  // - move number tokens "1." or "1..." (even when attached to SAN like "1.e4")
+  // - Numeric Annotation Glyphs "$1", "$14" (even when attached to SAN like "e4$1")
+  // - SAN / result tokens
+  const tokenRe = /\{[^}]*\}|\d+\.+|\$\d+|(?:[^\s{}$]+)/g;
   const tokens = movesText.match(tokenRe) || [];
 
   const moves = [];
@@ -411,7 +488,7 @@ function parseMovesWithClocks(pgn) {
       continue;
     }
 
-    // comment block "{...}" — check for [%clk ...] inside any comment
+    // comment block "{...}" — extract [%clk ...] from anywhere inside the comment
     if (token.startsWith("{") && token.endsWith("}")) {
       const clkMatch = token.match(/\[%clk\s+([0-9:.]+)\]/i) || token.match(/\[%clk\s*([0-9:.]+)\]/i);
       if (clkMatch) {
@@ -432,20 +509,9 @@ function parseMovesWithClocks(pgn) {
     // game result token -> stop
     if (/^(1-0|0-1|1\/2-1\/2|\*)$/.test(token)) break;
 
-    // Handle SAN tokens that have a leading move number attached without space (e.g. "1.e4" or "1...e5")
-    let sanToken = token;
-    const attachedNum = token.match(/^(\d+)(\.+)([^\s.]+)$/);
-    if (attachedNum) {
-      moveNumFromToken = parseInt(attachedNum[1], 10);
-      expectColor = attachedNum[2].length >= 3 ? "b" : "w";
-      sanToken = attachedNum[3];
-      if (/^(1-0|0-1|1\/2-1\/2|\*)$/.test(sanToken)) break;
-    }
-
-    // Otherwise it's a SAN token (move)
     if (expectColor === "w") {
       const mnum = moveNumFromToken || moves.length + 1;
-      currentMove = { moveNumber: mnum, white: { san: sanToken, clk: null }, black: null };
+      currentMove = { moveNumber: mnum, white: { san: token, clk: null }, black: null };
       moves.push(currentMove);
       expectColor = "b";
     } else {
@@ -454,7 +520,7 @@ function parseMovesWithClocks(pgn) {
         currentMove = { moveNumber: mnum, white: { san: null, clk: null }, black: null };
         moves.push(currentMove);
       }
-      currentMove.black = { san: sanToken, clk: null };
+      currentMove.black = { san: token, clk: null };
       expectColor = "w";
       currentMove = null;
       moveNumFromToken = null;
@@ -466,6 +532,8 @@ function parseMovesWithClocks(pgn) {
 
 // Compute per-move durations (in seconds) from parsed move list, an initialTime (seconds)
 // and an increment (seconds) added back to the clock after each move, if available.
+// If a move lacks a clock annotation, that side's previous clock becomes unknown (null) so the
+// next annotated move does not falsely attribute multi-move elapsed time to a single ply.
 // Returns flattened array of moves in order (index starting 0) with {index, ply, moveNumber, color, san, clkAfter, duration}
 function computeDurations(parsedMoves, initialTime, increment, opts) {
   const inc = increment || 0;
@@ -477,54 +545,34 @@ function computeDurations(parsedMoves, initialTime, increment, opts) {
     b: initialTime == null ? null : initialTime,
   };
   let plyIndex = 0;
+
+  function recordHalfMove(halfMove, color, moveNumber) {
+    if (!halfMove || !halfMove.san) return;
+    const after = halfMove.clk;
+    let dur = null;
+    if (after != null && useDailyDurationEncoding) {
+      dur = after * 10;
+    } else if (after != null && prevClock[color] != null) {
+      dur = prevClock[color] + inc - after;
+      if (dur < 0) dur = 0;
+    }
+    prevClock[color] = after != null ? after : null;
+    result.push({
+      index: plyIndex,
+      ply: plyIndex + 1,
+      moveNumber,
+      color,
+      san: halfMove.san,
+      clkAfter: after,
+      duration: dur,
+    });
+    plyIndex++;
+  }
+
   for (const mv of parsedMoves) {
     const moveNumber = mv.moveNumber || Math.floor(plyIndex / 2) + 1;
-    // White
-    const w = mv.white;
-    if (w && w.san) {
-      const after = w.clk;
-      let dur = null;
-      if (after != null && useDailyDurationEncoding) {
-        dur = after * 10;
-      } else if (after != null && prevClock.w != null) {
-        dur = prevClock.w + inc - after;
-        if (dur < 0) dur = 0;
-      }
-      if (after != null) prevClock.w = after;
-      result.push({
-        index: plyIndex,
-        ply: plyIndex + 1,
-        moveNumber,
-        color: "w",
-        san: w.san,
-        clkAfter: after,
-        duration: dur,
-      });
-      plyIndex++;
-    }
-    // Black
-    const b = mv.black;
-    if (b && b.san) {
-      const after = b.clk;
-      let dur = null;
-      if (after != null && useDailyDurationEncoding) {
-        dur = after * 10;
-      } else if (after != null && prevClock.b != null) {
-        dur = prevClock.b + inc - after;
-        if (dur < 0) dur = 0;
-      }
-      if (after != null) prevClock.b = after;
-      result.push({
-        index: plyIndex,
-        ply: plyIndex + 1,
-        moveNumber,
-        color: "b",
-        san: b.san,
-        clkAfter: after,
-        duration: dur,
-      });
-      plyIndex++;
-    }
+    recordHalfMove(mv.white, "w", moveNumber);
+    recordHalfMove(mv.black, "b", moveNumber);
   }
   return result;
 }
@@ -554,6 +602,8 @@ function computeGameTimeStats(flatMoves, opts) {
     return {
       moveCount: sideMoves.length,
       timedMoveCount: timedMoves.length,
+      isIncomplete: sideMoves.length > 0 && timedMoves.length < sideMoves.length,
+      isEstimated: isDaily,
       totalTime: timedMoves.length > 0 ? totalTime : null,
       avgTime,
       longestMove,
@@ -635,45 +685,96 @@ function ensureCurrentMonthArchive(archiveUrls, username, date) {
   return list;
 }
 
-// Check whether an archive URL is strictly prior to the current UTC month (and therefore immutable).
+// Check whether an archive URL is strictly prior to the current UTC month (plus a 24h rollover grace window)
+// and has a valid calendar month 01..12.
 function isImmutablePastArchiveUrl(url, nowDate) {
   if (typeof url !== "string") return false;
   const m = url.trim().match(/\/games\/(\d{4})\/(\d{2})\/?$/i);
   if (!m) return false;
   const archiveYear = parseInt(m[1], 10);
   const archiveMonth = parseInt(m[2], 10);
+  if (archiveMonth < 1 || archiveMonth > 12) return false;
   const d = nowDate instanceof Date ? nowDate : new Date();
-  const curYear = d.getUTCFullYear();
-  const curMonth = d.getUTCMonth() + 1;
-  return archiveYear < curYear || (archiveYear === curYear && archiveMonth < curMonth);
+  if (isNaN(d.getTime())) return false;
+  const archiveEndUtcMs = Date.UTC(archiveYear, archiveMonth, 1, 0, 0, 0);
+  const GRACE_MS = 24 * 60 * 60 * 1000;
+  return d.getTime() >= archiveEndUtcMs + GRACE_MS;
 }
 
-const memoryArchiveCache = new Map();
+function getSafeSessionStorage() {
+  try {
+    return typeof sessionStorage !== "undefined" ? sessionStorage : null;
+  } catch (_e) {
+    return null;
+  }
+}
 
-// Wrap fetch with sessionStorage + in-memory caching for immutable past monthly archives.
+function isValidArchivePayload(data) {
+  return Boolean(data && typeof data === "object" && Array.isArray(data.games));
+}
+
+function cloneArchivePayload(data) {
+  return { ...data, games: data.games.slice() };
+}
+
+// Wrap fetch with per-instance LRU memory + sessionStorage caching for immutable past monthly archives.
 function createCachedArchiveFetch(baseFetch, opts) {
   const options = opts || {};
-  const fetchFn = typeof baseFetch === "function" ? baseFetch : fetch;
-  const storage = options.storage !== undefined
-    ? options.storage
-    : (typeof sessionStorage !== "undefined" ? sessionStorage : null);
+  const fetchFn = typeof baseFetch === "function" ? baseFetch : (u) => fetch(u);
+  const storage = options.storage !== undefined ? options.storage : getSafeSessionStorage();
   const nowFn = typeof options.now === "function" ? options.now : () => new Date();
+  const maxEntries = Number.isFinite(options.maxEntries) && options.maxEntries > 0 ? options.maxEntries : 12;
   const cachePrefix = "chess_time_archive:v1:";
+  const memoryCache = new Map();
+
+  function rememberInMemory(key, data) {
+    if (memoryCache.has(key)) memoryCache.delete(key);
+    memoryCache.set(key, data);
+    while (memoryCache.size > maxEntries) {
+      const oldestKey = memoryCache.keys().next().value;
+      memoryCache.delete(oldestKey);
+    }
+  }
+
+  function writeStorageWithEviction(key, serialized) {
+    if (!storage) return;
+    try {
+      storage.setItem(cachePrefix + key, serialized);
+    } catch (_err) {
+      // Evict older archive entries on QuotaExceededError and retry once.
+      try {
+        const archiveKeys = [];
+        for (let i = 0; i < (storage.length || 0); i++) {
+          const k = typeof storage.key === "function" ? storage.key(i) : null;
+          if (k && k.startsWith(cachePrefix)) archiveKeys.push(k);
+        }
+        for (const k of archiveKeys) {
+          storage.removeItem(k);
+        }
+        storage.setItem(cachePrefix + key, serialized);
+      } catch (_retryErr) {
+        // Storage unavailable or payload larger than quota; rely on memoryCache only.
+      }
+    }
+  }
 
   return async function cachedArchiveFetch(url) {
     const immutable = isImmutablePastArchiveUrl(url, nowFn());
     if (immutable) {
-      if (memoryArchiveCache.has(url)) {
-        const cachedData = memoryArchiveCache.get(url);
-        return { ok: true, status: 200, json: async () => cachedData };
+      if (memoryCache.has(url)) {
+        const cachedData = memoryCache.get(url);
+        rememberInMemory(url, cachedData);
+        return { ok: true, status: 200, json: async () => cloneArchivePayload(cachedData) };
       }
       if (storage) {
         try {
           const raw = storage.getItem(cachePrefix + url);
           if (raw) {
             const parsed = JSON.parse(raw);
-            memoryArchiveCache.set(url, parsed);
-            return { ok: true, status: 200, json: async () => parsed };
+            if (isValidArchivePayload(parsed)) {
+              rememberInMemory(url, parsed);
+              return { ok: true, status: 200, json: async () => cloneArchivePayload(parsed) };
+            }
           }
         } catch (_e) {
           // Ignore storage read/parse errors and fall back to network
@@ -684,13 +785,10 @@ function createCachedArchiveFetch(baseFetch, opts) {
     const res = await fetchFn(url);
     if (immutable && res && res.ok && typeof res.json === "function") {
       const data = await res.json();
-      memoryArchiveCache.set(url, data);
-      if (storage) {
-        try {
-          storage.setItem(cachePrefix + url, JSON.stringify(data));
-        } catch (_e) {
-          // Ignore quota exceeded errors
-        }
+      if (isValidArchivePayload(data)) {
+        rememberInMemory(url, data);
+        writeStorageWithEviction(url, JSON.stringify(data));
+        return { ok: true, status: res.status || 200, json: async () => cloneArchivePayload(data) };
       }
       return { ok: true, status: res.status || 200, json: async () => data };
     }
@@ -710,9 +808,9 @@ function formatChessApiError(status, username, resource) {
 
 // Load recent monthly archives newest-first and return enough games for the UI.
 // `archiveUrls` is expected oldest->newest (chess.com archives API order).
-// When `opts.hasSyntheticCurrentMonth` is true and the newest (synthetic) archive returns 404,
-// that missing archive is excluded from `archivesLoaded` and `droppedLatestArchive` is set to true,
-// so callers don't waste an archive slot or count a non-existent current month as loaded.
+// When `opts.hasSyntheticCurrentMonth` is true and the newest (synthetic) archive returns an actual
+// HTTP 404, that missing archive is excluded from `archivesLoaded` and `droppedLatestArchive` is true.
+// Stops immediately on HTTP 429 rate-limit responses and surfaces `rateLimited` / `failedArchives`.
 async function loadRecentGamesFromArchives(fetchImpl, archiveUrls, opts) {
   const options = opts || {};
   const minGames = Number.isFinite(options.minGames) ? options.minGames : 6;
@@ -722,13 +820,15 @@ async function loadRecentGamesFromArchives(fetchImpl, archiveUrls, opts) {
   const onArchiveLoadStart = typeof options.onArchiveLoadStart === "function"
     ? options.onArchiveLoadStart
     : null;
-  const fetchFn = typeof fetchImpl === "function" ? fetchImpl : fetch;
+  const fetchFn = typeof fetchImpl === "function" ? fetchImpl : (u) => fetch(u);
 
   const sliceLimit = hasSyntheticCurrentMonth ? maxArchives + 1 : maxArchives;
   const recentArchives = (archiveUrls || []).slice(-sliceLimit).reverse();
   const games = [];
+  const failedArchives = [];
   let archivesLoaded = 0;
   let droppedLatestArchive = false;
+  let rateLimited = false;
 
   for (const [archiveIndex, archiveUrl] of recentArchives.entries()) {
     if (archivesLoaded >= maxArchives) break;
@@ -751,9 +851,19 @@ async function loadRecentGamesFromArchives(fetchImpl, archiveUrls, opts) {
       monthGames = [];
     }
 
-    if (archiveIndex === 0 && hasSyntheticCurrentMonth && !ok && (status === 404 || status === 0)) {
+    if (archiveIndex === 0 && hasSyntheticCurrentMonth && !ok && status === 404) {
       droppedLatestArchive = true;
       continue;
+    }
+
+    if (!ok && status === 429) {
+      rateLimited = true;
+      failedArchives.push({ url: archiveUrl, status: 429 });
+      break;
+    }
+
+    if (!ok) {
+      failedArchives.push({ url: archiveUrl, status });
     }
 
     games.push(...monthGames);
@@ -761,7 +871,7 @@ async function loadRecentGamesFromArchives(fetchImpl, archiveUrls, opts) {
     if (games.length >= minGames && archivesLoaded >= minArchives) break;
   }
 
-  return { games, archivesLoaded, droppedLatestArchive };
+  return { games, archivesLoaded, droppedLatestArchive, failedArchives, rateLimited };
 }
 
 // URL & cross-page navigation helpers
@@ -770,7 +880,7 @@ function getUsernameFromUrl(searchStr) {
     ? searchStr
     : (typeof window !== "undefined" && window.location ? window.location.search : "");
   const params = new URLSearchParams(rawSearch);
-  return params.get("user") || params.get("username") || "";
+  return (params.get("user") || params.get("username") || "").trim();
 }
 
 function getGameIdFromUrl(searchStr) {
@@ -778,7 +888,7 @@ function getGameIdFromUrl(searchStr) {
     ? searchStr
     : (typeof window !== "undefined" && window.location ? window.location.search : "");
   const params = new URLSearchParams(rawSearch);
-  return params.get("game") || "";
+  return (params.get("game") || "").trim();
 }
 
 function syncNavLinks(username) {
@@ -822,17 +932,18 @@ function updateUrlParams(updates) {
 }
 
 function updateUsernameInUrl(username) {
-  updateUrlParams({ user: username });
+  updateUrlParams({ user: (username || "").trim() });
 }
 
+// Build a deep-link URL to index.html for a specific game, or return null when the game has no ID.
 function buildGameReviewUrl(game, username) {
+  const gameId = getGameId(game);
+  if (!gameId) return null;
   const params = new URLSearchParams();
   const cleanUser = (username || "").trim();
   if (cleanUser) params.set("user", cleanUser);
-  const gameId = getGameId(game);
-  if (gameId) params.set("game", gameId);
-  const qs = params.toString();
-  return qs ? `index.html?${qs}` : "index.html";
+  params.set("game", gameId);
+  return `index.html?${params.toString()}`;
 }
 
 function setStatusMessage(statusEl, message, isError) {
@@ -843,7 +954,7 @@ function setStatusMessage(statusEl, message, isError) {
   }
 }
 
-// Position a fixed tooltip near (clientX, clientY) while clamping within the viewport.
+// Position a fixed tooltip near (clientX, clientY) while strictly clamping within viewport bounds.
 function positionTooltip(tooltipEl, clientX, clientY, offsetX, offsetY) {
   if (!tooltipEl) return;
   const ox = Number.isFinite(offsetX) ? offsetX : 12;
@@ -864,13 +975,15 @@ function positionTooltip(tooltipEl, clientX, clientY, offsetX, offsetY) {
     const h = rect && Number.isFinite(rect.height) ? rect.height : 0;
     const margin = 8;
     if (w > 0 && left + w + margin > window.innerWidth) {
-      left = Math.max(margin, clientX - w - ox);
+      left = clientX - w - ox;
     }
     if (h > 0 && top + h + margin > window.innerHeight) {
-      top = Math.max(margin, clientY - h - oy);
+      top = clientY - h - oy;
     }
-    left = Math.max(margin, left);
-    top = Math.max(margin, top);
+    const maxLeft = w > 0 ? Math.max(margin, window.innerWidth - w - margin) : Math.max(margin, window.innerWidth - margin);
+    const maxTop = h > 0 ? Math.max(margin, window.innerHeight - h - margin) : Math.max(margin, window.innerHeight - margin);
+    left = Math.min(maxLeft, Math.max(margin, left));
+    top = Math.min(maxTop, Math.max(margin, top));
   }
 
   tooltipEl.style.left = left + "px";
@@ -891,12 +1004,17 @@ function countBoardPieces(chessInstanceOrBoard) {
     ? chessInstanceOrBoard.board()
     : chessInstanceOrBoard;
   const counts = {
-    w: { p: 0, n: 0, b: 0, r: 0, q: 0 },
-    b: { p: 0, n: 0, b: 0, r: 0, q: 0 },
+    w: Object.assign(Object.create(null), { p: 0, n: 0, b: 0, r: 0, q: 0 }),
+    b: Object.assign(Object.create(null), { p: 0, n: 0, b: 0, r: 0, q: 0 }),
   };
   for (const row of board) {
     for (const sq of row) {
-      if (sq && sq.type !== "k" && counts[sq.color] && counts[sq.color][sq.type] != null) {
+      if (
+        sq &&
+        sq.type !== "k" &&
+        Object.prototype.hasOwnProperty.call(counts, sq.color) &&
+        Object.prototype.hasOwnProperty.call(counts[sq.color], sq.type)
+      ) {
         counts[sq.color][sq.type]++;
       }
     }
@@ -952,6 +1070,7 @@ if (typeof module !== "undefined" && module.exports) {
     parsePgnTimestamp,
     getGameStartTime,
     getGameEndTime,
+    sanitizeChessComUrl,
     getGameUrl,
     getGameId,
     matchesGameId,

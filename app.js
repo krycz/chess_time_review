@@ -2,7 +2,7 @@
 
 let currentGame = null;
 let flatMoves = [];
-let precomputedGame = null; // { initialFen, initialBoard, plies: [{ fenBefore, fenAfter, from, to, clockBefore, clockAfter }] }
+let precomputedGame = null; // { initialFen, boards, plies, desyncedAt }
 let initialTimeSeconds = null;
 let allLoadedGames = [];
 let filteredGameList = [];
@@ -18,10 +18,9 @@ let pendingDeepLinkGameId = "";
 
 const MIN_GAMES_TO_LOAD = 6;
 const MAX_ARCHIVES_TO_LOAD = 4; // current month + up to 3 previous months
+const MAX_DEEP_LINK_EXTRA_ARCHIVES = 8; // search up to 12 total archives on initial deep-link load
 
-const archiveFetch = typeof createCachedArchiveFetch === "function"
-  ? createCachedArchiveFetch(typeof fetch === "function" ? fetch : null)
-  : (url) => fetch(url);
+const archiveFetch = createCachedArchiveFetch((u) => fetch(u));
 
 function formatGameSelectDate(endTime) {
   if (!endTime) return "";
@@ -52,50 +51,60 @@ function getMinStepIndex() {
   return isShowAfterMoveEnabled() ? -1 : 0;
 }
 
-// Precompute board snapshots and move coordinates once per selected game so stepping moves is O(1).
+// Precompute N+1 board snapshots and move coordinates once per selected game so stepping moves is O(1).
+// When a move lacks %clk, that side's clock is marked null (unknown) rather than reusing stale time.
+// Stops advancing moves if FEN loading fails or a variant/illegal move cannot be applied.
 function precomputeGamePositions(ChessCtor, pgn, moves, initTimeSec) {
   if (typeof ChessCtor !== "function") return null;
   const chess = new ChessCtor();
   const fen = getPgnTag(pgn || "", "FEN");
-  if (fen) {
-    chess.load(fen);
+  if (fen && !chess.load(fen)) {
+    return null;
   }
+
   const initialFen = chess.fen();
-  const initialBoard = chess.board();
+  const boards = [chess.board()];
   const plies = [];
 
   let clockW = initTimeSec == null ? null : initTimeSec;
   let clockB = initTimeSec == null ? null : initTimeSec;
+  let desyncedAt = -1;
 
   for (let i = 0; i < moves.length; i++) {
     const mv = moves[i];
     const fenBefore = chess.fen();
-    const boardBefore = chess.board();
     const clockBefore = { w: clockW, b: clockB };
 
     let moveObj = null;
-    if (mv && mv.san) {
+    if (desyncedAt === -1 && mv && mv.san) {
       moveObj = chess.move(mv.san, { sloppy: true });
       if (!moveObj) {
         const clean = mv.san.replace(/[+#?!]+/g, "");
         moveObj = chess.move(clean, { sloppy: true });
       }
+      if (!moveObj) {
+        desyncedAt = i;
+      }
     }
 
-    if (mv && mv.clkAfter != null) {
-      if (mv.color === "w") clockW = mv.clkAfter;
-      else clockB = mv.clkAfter;
+    if (mv) {
+      if (mv.color === "w") {
+        clockW = mv.clkAfter != null ? mv.clkAfter : null;
+      } else if (mv.color === "b") {
+        clockB = mv.clkAfter != null ? mv.clkAfter : null;
+      }
     }
 
     const fenAfter = chess.fen();
-    const boardAfter = chess.board();
+    const boardAfter = moveObj ? chess.board() : boards[boards.length - 1];
+    boards.push(boardAfter);
     const clockAfter = { w: clockW, b: clockB };
 
     plies.push({
       fenBefore,
       fenAfter,
-      boardBefore,
-      boardAfter,
+      boardBefore: boards[i],
+      boardAfter: boards[i + 1],
       from: moveObj ? moveObj.from : null,
       to: moveObj ? moveObj.to : null,
       clockBefore,
@@ -103,7 +112,7 @@ function precomputeGamePositions(ChessCtor, pgn, moves, initTimeSec) {
     });
   }
 
-  return { initialFen, initialBoard, plies };
+  return { initialFen, initialBoard: boards[0], boards, plies, desyncedAt };
 }
 
 function buildPlayerInfoForClocks(clocks) {
@@ -111,12 +120,14 @@ function buildPlayerInfoForClocks(clocks) {
   const isDaily = Boolean(currentGame && currentGame.time_class === "daily");
   const isBullet = Boolean(currentGame && currentGame.time_class === "bullet");
   const lowThreshold = isBullet ? 10 : 30;
+  const hasAnyClock = flatMoves.some((m) => m.clkAfter != null);
   return {
     w: {
       name: perspective.white,
       rating: perspective.whiteRating,
       clockSec: clocks ? clocks.w : null,
       hideClock: isDaily,
+      showUnknownClock: !isDaily && hasAnyClock,
       lowClockThreshold: lowThreshold,
     },
     b: {
@@ -124,29 +135,37 @@ function buildPlayerInfoForClocks(clocks) {
       rating: perspective.blackRating,
       clockSec: clocks ? clocks.b : null,
       hideClock: isDaily,
+      showUnknownClock: !isDaily && hasAnyClock,
       lowClockThreshold: lowThreshold,
     },
   };
 }
 
-// Render moves list once per game; selection changes only toggle `.active` to preserve keyboard focus.
+// Render moves list once per game using roving tabindex (active row 0, others -1) so
+// keyboard users don't have to Tab through 100+ rows to reach board controls.
 function renderMovesList(moves) {
   const container = el("movesList");
   if (!container) return;
   container.innerHTML = "";
   if (!moves || moves.length === 0) {
+    container.removeAttribute("role");
     container.textContent = "No move data found.";
     return;
   }
+  container.setAttribute("role", "listbox");
+  container.setAttribute("aria-label", "Moves and durations");
+
   const maxDur = moves.reduce((m, x) => (x.duration != null && x.duration > m) ? x.duration : m, 0);
   const frag = document.createDocumentFragment();
+  const focusIdx = selectedMoveIndex >= 0 && selectedMoveIndex < moves.length ? selectedMoveIndex : 0;
 
   moves.forEach((mv, idx) => {
     const row = document.createElement("div");
     row.className = "move-row";
     const isUserMove = mv.color === userColor;
     row.classList.add(isUserMove ? "move-row-user" : "move-row-opponent");
-    if (idx === selectedMoveIndex) row.classList.add("active");
+    const isSelected = idx === selectedMoveIndex;
+    if (isSelected) row.classList.add("active");
     row.dataset.plyIndex = mv.index;
     row.dataset.moveListIndex = idx;
 
@@ -186,14 +205,22 @@ function renderMovesList(moves) {
     row.appendChild(barWrap);
     row.appendChild(t);
 
-    row.setAttribute("role", "button");
-    row.setAttribute("tabindex", "0");
-    row.setAttribute("aria-pressed", idx === selectedMoveIndex ? "true" : "false");
+    row.setAttribute("role", "option");
+    row.setAttribute("tabindex", idx === focusIdx ? "0" : "-1");
+    row.setAttribute("aria-selected", isSelected ? "true" : "false");
     row.addEventListener("click", () => setSelectedMoveIndex(idx));
     row.addEventListener("keydown", (e) => {
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
         setSelectedMoveIndex(idx);
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        const nextIdx = Math.min(moves.length - 1, idx + 1);
+        setSelectedMoveIndex(nextIdx, { focusRow: true });
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        const prevIdx = Math.max(0, idx - 1);
+        setSelectedMoveIndex(prevIdx, { focusRow: true });
       }
     });
     frag.appendChild(row);
@@ -202,19 +229,25 @@ function renderMovesList(moves) {
   container.appendChild(frag);
 }
 
-function updateActiveMoveRow() {
+function updateActiveMoveRow(opts) {
   const container = el("movesList");
   if (!container) return;
   const rows = container.querySelectorAll(".move-row");
+  if (!rows.length) return;
+  const focusIdx = selectedMoveIndex >= 0 && selectedMoveIndex < rows.length ? selectedMoveIndex : 0;
   let activeRow = null;
   rows.forEach((row, idx) => {
     const isActive = idx === selectedMoveIndex;
     row.classList.toggle("active", isActive);
-    row.setAttribute("aria-pressed", isActive ? "true" : "false");
+    row.setAttribute("aria-selected", isActive ? "true" : "false");
+    row.setAttribute("tabindex", idx === focusIdx ? "0" : "-1");
     if (isActive) activeRow = row;
   });
   if (activeRow) {
     scrollMoveRowIntoListView(container, activeRow);
+    if (opts && opts.focusRow && typeof activeRow.focus === "function") {
+      activeRow.focus();
+    }
   }
 }
 
@@ -249,7 +282,8 @@ function renderGameStatsCard() {
     title.className = "stats-side-title";
     const name = color === "w" ? perspective.white : perspective.black;
     const emoji = getColorPieceEmoji(color);
-    title.textContent = `${emoji} ${name}`;
+    const estBadge = sideStats.isEstimated ? " (est.)" : "";
+    title.textContent = `${emoji} ${name}${estBadge}`;
     sideDiv.appendChild(title);
 
     const metrics = document.createElement("div");
@@ -257,7 +291,10 @@ function renderGameStatsCard() {
 
     if (sideStats.totalTime != null) {
       const totalSpan = document.createElement("span");
-      totalSpan.textContent = `Total: ${fmtSeconds(sideStats.totalTime)}`;
+      const partialNote = sideStats.isIncomplete
+        ? ` (${sideStats.timedMoveCount}/${sideStats.moveCount} timed)`
+        : "";
+      totalSpan.textContent = `Total: ${fmtSeconds(sideStats.totalTime)}${partialNote}`;
       metrics.appendChild(totalSpan);
     }
 
@@ -306,10 +343,23 @@ function updateMoveNavigation() {
   const nextBtn = el("nextMoveBtn");
   const lastBtn = el("lastMoveBtn");
 
-  if (firstBtn) firstBtn.disabled = !hasMoves || selectedMoveIndex <= minIdx;
-  if (prevBtn) prevBtn.disabled = !hasMoves || selectedMoveIndex <= minIdx;
-  if (nextBtn) nextBtn.disabled = !hasMoves || selectedMoveIndex >= maxIdx;
-  if (lastBtn) lastBtn.disabled = !hasMoves || selectedMoveIndex >= maxIdx;
+  const activeBefore = typeof document !== "undefined" ? document.activeElement : null;
+  const atStart = !hasMoves || selectedMoveIndex <= minIdx;
+  const atEnd = !hasMoves || selectedMoveIndex >= maxIdx;
+
+  if (firstBtn) firstBtn.disabled = atStart;
+  if (prevBtn) prevBtn.disabled = atStart;
+  if (nextBtn) nextBtn.disabled = atEnd;
+  if (lastBtn) lastBtn.disabled = atEnd;
+
+  // Keep keyboard focus from dropping to <body> when a focused navigation button becomes disabled at a boundary.
+  if (activeBefore && activeBefore.disabled) {
+    if ((activeBefore === prevBtn || activeBefore === firstBtn) && nextBtn && !nextBtn.disabled) {
+      nextBtn.focus();
+    } else if ((activeBefore === nextBtn || activeBefore === lastBtn) && prevBtn && !prevBtn.disabled) {
+      prevBtn.focus();
+    }
+  }
 }
 
 function scrollMoveRowIntoListView(container, row) {
@@ -337,6 +387,7 @@ function drawInitialBoard() {
     const boardEl = el("board");
     if (boardEl) boardEl.innerHTML = "";
     if (svgEl) svgEl.innerHTML = "";
+    clearPlayerBars();
     return;
   }
   const initBoard = precomputedGame ? precomputedGame.initialBoard : new Chess().board();
@@ -358,7 +409,6 @@ function renderBoardForCurrentSelection() {
 
   const showAfter = isShowAfterMoveEnabled();
 
-  // Start position before move 1 (index -1 in "after move" mode)
   if (selectedMoveIndex < 0) {
     drawInitialBoard();
     return;
@@ -372,11 +422,11 @@ function renderBoardForCurrentSelection() {
       playerInfo: buildPlayerInfoForClocks(lastPly.clockAfter),
     });
     if (lastPly.from && lastPly.to) {
-      highlightSquares(lastPly.from, lastPly.to);
+      drawArrow(lastPly.from, lastPly.to);
     } else {
       highlightSquares(null, null);
+      if (svgEl) svgEl.innerHTML = "";
     }
-    if (svgEl) svgEl.innerHTML = "";
     return;
   }
 
@@ -402,22 +452,22 @@ function renderBoardForCurrentSelection() {
   }
 }
 
-function renderSelectedMove() {
-  updateActiveMoveRow();
+function renderSelectedMove(opts) {
+  updateActiveMoveRow(opts);
   updateMoveNavigation();
   renderBoardForCurrentSelection();
 }
 
-function setSelectedMoveIndex(index) {
+function setSelectedMoveIndex(index, opts) {
   if (flatMoves.length === 0) {
     selectedMoveIndex = -1;
-    renderSelectedMove();
+    renderSelectedMove(opts);
     return;
   }
   const minIdx = getMinStepIndex();
   const maxIdx = getMaxStepIndex();
   selectedMoveIndex = Math.max(minIdx, Math.min(index, maxIdx));
-  renderSelectedMove();
+  renderSelectedMove(opts);
 }
 
 function updateLoadMoreButton() {
@@ -437,13 +487,51 @@ function updateOpenGameLink() {
     link.href = url;
     link.style.display = "";
   } else {
+    link.removeAttribute("href");
     link.style.display = "none";
   }
+}
+
+function clearCurrentGameDisplay() {
+  currentGame = null;
+  flatMoves = [];
+  precomputedGame = null;
+  initialTimeSeconds = null;
+  selectedMoveIndex = -1;
+  displayOrientation = "w";
+  renderMovesList(flatMoves);
+  renderGameStatsCard();
+  updateOpenGameLink();
+  updateMoveNavigation();
+  drawInitialBoard();
+}
+
+function resetGamesSelect(placeholderText, disabled) {
+  filteredGameList = [];
+  const select = el("gamesSelect");
+  if (!select) return;
+  select.innerHTML = "";
+  const opt = document.createElement("option");
+  opt.value = "";
+  opt.textContent = placeholderText;
+  select.appendChild(opt);
+  select.disabled = Boolean(disabled);
+}
+
+function updateArchiveStatusText() {
+  if (!sessionArchives) return;
+  const archiveWord = sessionArchivesLoaded === 1 ? "archive" : "archives";
+  setStatusMessage(
+    el("status"),
+    `Loaded ${allLoadedGames.length} games from ${sessionArchivesLoaded} recent ${archiveWord}.`,
+    false
+  );
 }
 
 function applyFiltersAndPopulateSelect(opts) {
   const options = opts || {};
   const preserveCurrent = Boolean(options.preserveCurrent && currentGame);
+  const allowDeepLinkSelect = Boolean(options.allowDeepLinkSelect && pendingDeepLinkGameId);
   const timeClassEl = el("timeClassFilter");
   const hideBotsEl = el("hideBotsCheckbox");
   const timeClassVal = timeClassEl ? timeClassEl.value : "all";
@@ -455,8 +543,8 @@ function applyFiltersAndPopulateSelect(opts) {
     return true;
   });
 
-  // If deep-linking to a specific game that was hidden by an active filter, relax filters so it appears.
-  if (pendingDeepLinkGameId) {
+  // Relax filters only when an archive load explicitly located the pending deep-linked game.
+  if (allowDeepLinkSelect) {
     const inFiltered = filteredGameList.some((g) => matchesGameId(g, pendingDeepLinkGameId));
     if (!inFiltered && allLoadedGames.some((g) => matchesGameId(g, pendingDeepLinkGameId))) {
       if (timeClassEl) timeClassEl.value = "all";
@@ -467,20 +555,21 @@ function applyFiltersAndPopulateSelect(opts) {
 
   const select = el("gamesSelect");
   select.innerHTML = "";
+  select.disabled = false;
 
   if (filteredGameList.length === 0) {
-    const opt = document.createElement("option");
-    opt.value = "";
-    opt.textContent = allLoadedGames.length === 0
-      ? "No games found in recent archives"
-      : "No games match the current filter";
-    select.appendChild(opt);
+    resetGamesSelect(
+      allLoadedGames.length === 0
+        ? "No games found in recent archives"
+        : "No games match the current filter",
+      false
+    );
     clearCurrentGameDisplay();
     return;
   }
 
-  const maxSelectItems = Math.max(120, filteredGameList.length);
-  filteredGameList.slice(0, maxSelectItems).forEach((g, i) => {
+  const frag = document.createDocumentFragment();
+  filteredGameList.forEach((g, i) => {
     const opt = document.createElement("option");
     const perspective = getGamePerspective(g, sessionUsername);
     const when = formatGameSelectDate(g.end_time);
@@ -491,15 +580,21 @@ function applyFiltersAndPopulateSelect(opts) {
     const labelParts = [`${colorEmoji} ${perspective.opponent}`, typeLabel, outcomeEmoji];
     if (when) labelParts.unshift(when);
     opt.textContent = labelParts.join(" — ");
-    select.appendChild(opt);
+    frag.appendChild(opt);
   });
+  select.appendChild(frag);
 
   let targetIdx = 0;
-  if (pendingDeepLinkGameId) {
+  let preserveUrlGameParam = false;
+
+  if (allowDeepLinkSelect) {
     const deepIdx = filteredGameList.findIndex((g) => matchesGameId(g, pendingDeepLinkGameId));
     if (deepIdx >= 0) {
       targetIdx = deepIdx;
       pendingDeepLinkGameId = "";
+    } else {
+      // Requested game was not found yet; preserve `?game=...` in URL so user can click "Load older games".
+      preserveUrlGameParam = true;
     }
   } else if (preserveCurrent) {
     const curId = getGameId(currentGame);
@@ -509,60 +604,41 @@ function applyFiltersAndPopulateSelect(opts) {
 
   select.value = String(targetIdx);
   if (!preserveCurrent || filteredGameList[targetIdx] !== currentGame) {
-    onGameSelectChange();
+    onGameSelectChange({ preserveUrlGameParam });
   }
 }
 
-function clearCurrentGameDisplay() {
-  currentGame = null;
-  flatMoves = [];
-  precomputedGame = null;
-  selectedMoveIndex = -1;
-  renderMovesList(flatMoves);
-  renderGameStatsCard();
-  updateOpenGameLink();
-  updateMoveNavigation();
-  drawInitialBoard();
-}
-
-function updateArchiveStatusText() {
-  const archiveWord = sessionArchivesLoaded === 1 ? "archive" : "archives";
-  setStatusMessage(
-    el("status"),
-    `Loaded ${allLoadedGames.length} games from ${sessionArchivesLoaded} recent ${archiveWord}.`,
-    false
-  );
-}
-
 async function loadArchivesForUser(username) {
+  const cleanUser = (username || "").trim();
   const generation = ++sessionGeneration;
   const loadBtn = el("loadGamesBtn");
   if (loadBtn) loadBtn.disabled = true;
+
   setStatusMessage(el("status"), "Loading archives...", false);
   if (el("loadMoreBtn")) el("loadMoreBtn").style.display = "none";
 
   sessionArchives = null;
   sessionArchivesLoaded = 0;
-  sessionUsername = username;
+  sessionUsername = cleanUser;
   allLoadedGames = [];
+  resetGamesSelect("Loading games...", true);
+  clearCurrentGameDisplay();
 
   try {
-    const url = `https://api.chess.com/pub/player/${encodeURIComponent(username)}/games/archives`;
+    const url = `https://api.chess.com/pub/player/${encodeURIComponent(cleanUser.toLowerCase())}/games/archives`;
     const res = await fetch(url);
     if (generation !== sessionGeneration) return;
-    if (!res.ok) throw new Error(formatChessApiError(res.status, username, "archives"));
+    if (!res.ok) throw new Error(formatChessApiError(res.status, cleanUser, "archives"));
     const data = await res.json();
     if (generation !== sessionGeneration) return;
 
     const rawArchives = Array.isArray(data.archives) ? data.archives : [];
-    const archives = ensureCurrentMonthArchive(rawArchives, username);
+    const archives = ensureCurrentMonthArchive(rawArchives, cleanUser);
     const hasSyntheticCurrentMonth = archives.length > rawArchives.length;
     if (archives.length === 0) throw new Error("No archives found for user.");
 
-    const { games: loadedGames, archivesLoaded, droppedLatestArchive } = await loadRecentGamesFromArchives(
-      archiveFetch,
-      archives,
-      {
+    const { games: loadedGames, archivesLoaded, droppedLatestArchive, failedArchives, rateLimited } =
+      await loadRecentGamesFromArchives(archiveFetch, archives, {
         minGames: MIN_GAMES_TO_LOAD,
         maxArchives: MAX_ARCHIVES_TO_LOAD,
         hasSyntheticCurrentMonth,
@@ -574,51 +650,104 @@ async function loadArchivesForUser(username) {
             false
           );
         },
-      }
-    );
+      });
     if (generation !== sessionGeneration) return;
 
     if (droppedLatestArchive) {
       archives.pop();
     }
+    if (rateLimited && loadedGames.length === 0) {
+      throw new Error(formatChessApiError(429, cleanUser, "archives"));
+    }
     if (archives.length === 0) {
       throw new Error("No archives found for user.");
+    }
+    if (failedArchives.length > 0 && loadedGames.length === 0 && archivesLoaded === failedArchives.length) {
+      const firstStatus = failedArchives[0].status;
+      throw new Error(
+        firstStatus
+          ? formatChessApiError(firstStatus, null, "archives")
+          : "Network error while loading archives."
+      );
     }
 
     sessionArchives = archives;
     sessionArchivesLoaded = archivesLoaded;
     allLoadedGames = loadedGames.slice().sort((a, b) => (b.end_time || 0) - (a.end_time || 0));
 
-    // If deep-linking to an older game not in the initial batch, try loading up to 4 more archives to locate it.
-    while (
-      pendingDeepLinkGameId &&
-      !allLoadedGames.some((g) => matchesGameId(g, pendingDeepLinkGameId)) &&
-      sessionArchivesLoaded < sessionArchives.length &&
-      sessionArchivesLoaded < MAX_ARCHIVES_TO_LOAD + 4
-    ) {
-      const nextUrl = sessionArchives[sessionArchives.length - 1 - sessionArchivesLoaded];
-      const extraRes = await archiveFetch(nextUrl);
-      if (generation !== sessionGeneration) return;
-      if (extraRes && extraRes.ok) {
-        const extraData = await extraRes.json();
-        if (generation !== sessionGeneration) return;
-        const extraGames = extraData && Array.isArray(extraData.games) ? extraData.games : [];
-        allLoadedGames = allLoadedGames.concat(extraGames);
+    let deepLinkSearchError = null;
+    if (pendingDeepLinkGameId) {
+      let extraSearched = 0;
+      while (
+        !allLoadedGames.some((g) => matchesGameId(g, pendingDeepLinkGameId)) &&
+        sessionArchivesLoaded < sessionArchives.length &&
+        extraSearched < MAX_DEEP_LINK_EXTRA_ARCHIVES
+      ) {
+        setStatusMessage(el("status"), "Searching older archives for linked game...", false);
+        const nextUrl = sessionArchives[sessionArchives.length - 1 - sessionArchivesLoaded];
+        try {
+          const extraRes = await archiveFetch(nextUrl);
+          if (generation !== sessionGeneration) return;
+          if (!extraRes || !extraRes.ok) {
+            deepLinkSearchError = formatChessApiError(
+              extraRes ? extraRes.status : 0,
+              null,
+              "archive"
+            );
+            break;
+          }
+          const extraData = await extraRes.json();
+          if (generation !== sessionGeneration) return;
+          const extraGames = extraData && Array.isArray(extraData.games) ? extraData.games : [];
+          allLoadedGames = allLoadedGames.concat(extraGames);
+          sessionArchivesLoaded++;
+          extraSearched++;
+        } catch (err) {
+          if (generation !== sessionGeneration) return;
+          deepLinkSearchError = err instanceof Error ? err.message : String(err);
+          break;
+        }
       }
-      sessionArchivesLoaded++;
     }
 
     allLoadedGames.sort((a, b) => (b.end_time || 0) - (a.end_time || 0));
+    const deepLinkStillMissing = Boolean(
+      pendingDeepLinkGameId && !allLoadedGames.some((g) => matchesGameId(g, pendingDeepLinkGameId))
+    );
+
     updateArchiveStatusText();
     updateLoadMoreButton();
-    applyFiltersAndPopulateSelect({ preserveCurrent: false });
+    applyFiltersAndPopulateSelect({ preserveCurrent: false, allowDeepLinkSelect: true });
+
+    if (deepLinkSearchError) {
+      setStatusMessage(
+        el("status"),
+        `Stopped searching for linked game: ${deepLinkSearchError}`,
+        true
+      );
+    } else if (deepLinkStillMissing) {
+      const moreHint = sessionArchivesLoaded < sessionArchives.length
+        ? ' Click "Load older games" to keep searching.'
+        : "";
+      setStatusMessage(
+        el("status"),
+        `Linked game not found in the ${sessionArchivesLoaded} most recent archives.${moreHint}`,
+        false
+      );
+    } else if (rateLimited) {
+      setStatusMessage(
+        el("status"),
+        `Loaded ${allLoadedGames.length} games before hitting Chess.com rate limit (429).`,
+        true
+      );
+    }
   } catch (err) {
     if (generation !== sessionGeneration) return;
     const msg = err instanceof Error ? err.message : String(err);
-    setStatusMessage(el("status"), "Error: " + msg, true);
-    el("movesList").textContent = "Error: " + msg;
+    resetGamesSelect("Unable to load games", false);
     clearCurrentGameDisplay();
-    el("movesList").textContent = "Error: " + msg;
+    setStatusMessage(el("status"), "Error: " + msg, true);
+    if (el("movesList")) el("movesList").textContent = "Error: " + msg;
   } finally {
     if (generation === sessionGeneration && loadBtn) {
       loadBtn.disabled = false;
@@ -650,9 +779,15 @@ async function loadOlderArchive() {
       .sort((a, b) => (b.end_time || 0) - (a.end_time || 0));
     sessionArchivesLoaded++;
 
+    const foundPending = Boolean(
+      pendingDeepLinkGameId && monthGames.some((g) => matchesGameId(g, pendingDeepLinkGameId))
+    );
     updateArchiveStatusText();
     updateLoadMoreButton();
-    applyFiltersAndPopulateSelect({ preserveCurrent: true });
+    applyFiltersAndPopulateSelect({
+      preserveCurrent: !foundPending,
+      allowDeepLinkSelect: foundPending,
+    });
   } catch (err) {
     if (generation !== sessionGeneration) return;
     const msg = err instanceof Error ? err.message : String(err);
@@ -661,13 +796,18 @@ async function loadOlderArchive() {
   }
 }
 
-function onGameSelectChange() {
+function onGameSelectChange(opts) {
+  const options = opts || {};
   const select = el("gamesSelect");
   if (!select || select.value === "") return;
   const idx = parseInt(select.value, 10);
   if (isNaN(idx) || idx < 0 || idx >= filteredGameList.length) return;
   const game = filteredGameList[idx];
   if (!game) return;
+
+  if (options.isManual) {
+    pendingDeepLinkGameId = "";
+  }
 
   currentGame = game;
   const currentUserInput = sessionUsername || (el("username") ? el("username").value : "");
@@ -689,10 +829,12 @@ function onGameSelectChange() {
     ? precomputeGamePositions(Chess, pgn, flatMoves, initialTimeSeconds)
     : null;
 
-  updateUrlParams({
-    user: currentUserInput.trim() || null,
-    game: getGameId(game),
-  });
+  if (!options.preserveUrlGameParam) {
+    updateUrlParams({
+      user: currentUserInput.trim() || null,
+      game: getGameId(game),
+    });
+  }
   updateOpenGameLink();
   renderMovesList(flatMoves);
   renderGameStatsCard();
@@ -700,6 +842,16 @@ function onGameSelectChange() {
   setSelectedMoveIndex(flatMoves.length > 0 ? 0 : -1);
   if (flatMoves.length === 0) {
     setStatusMessage(el("status"), "Game loaded, but no move data was found.", false);
+  } else if (precomputedGame && precomputedGame.desyncedAt >= 0) {
+    setStatusMessage(
+      el("status"),
+      `Board replay stopped at ply ${precomputedGame.desyncedAt + 1} (unsupported variant or move notation).`,
+      false
+    );
+  } else if (typeof Chess !== "undefined" && !precomputedGame) {
+    setStatusMessage(el("status"), "Board replay unavailable (invalid starting FEN).", false);
+  } else if (!options.preserveUrlGameParam) {
+    updateArchiveStatusText();
   }
 }
 
@@ -711,6 +863,18 @@ function stepSelectedMove(direction) {
 function flipBoardOrientation() {
   displayOrientation = displayOrientation === "w" ? "b" : "w";
   renderBoardForCurrentSelection();
+}
+
+function isTextEditableTarget(target) {
+  if (!target) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName ? target.tagName.toUpperCase() : "";
+  if (tag === "SELECT" || tag === "TEXTAREA") return true;
+  if (tag === "INPUT") {
+    const type = String(target.type || "text").toLowerCase();
+    return !["checkbox", "radio", "button", "submit", "reset"].includes(type);
+  }
+  return false;
 }
 
 function initMoveVisualizerPage() {
@@ -728,7 +892,7 @@ function initMoveVisualizerPage() {
     loadArchivesForUser(username);
   });
 
-  el("gamesSelect").addEventListener("change", onGameSelectChange);
+  el("gamesSelect").addEventListener("change", () => onGameSelectChange({ isManual: true }));
   el("timeClassFilter").addEventListener("change", () => applyFiltersAndPopulateSelect({ preserveCurrent: true }));
   el("hideBotsCheckbox").addEventListener("change", () => applyFiltersAndPopulateSelect({ preserveCurrent: true }));
   el("loadMoreBtn").addEventListener("click", loadOlderArchive);
@@ -740,26 +904,26 @@ function initMoveVisualizerPage() {
   el("flipBoardBtn").addEventListener("click", flipBoardOrientation);
   el("showAfterMoveCheckbox").addEventListener("change", () => {
     if (flatMoves.length > 0) {
-      setSelectedMoveIndex(Math.min(selectedMoveIndex, getMaxStepIndex()));
+      setSelectedMoveIndex(Math.max(getMinStepIndex(), Math.min(selectedMoveIndex, getMaxStepIndex())));
     } else {
       renderBoardForCurrentSelection();
     }
   });
 
   document.addEventListener("keydown", (e) => {
-    const tag = e.target && e.target.tagName ? e.target.tagName.toUpperCase() : "";
-    if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+    if (isTextEditableTarget(e.target)) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const tag = e.target && e.target.tagName ? e.target.tagName.toUpperCase() : "";
     if (e.key === "ArrowLeft") {
       e.preventDefault();
       stepSelectedMove(-1);
     } else if (e.key === "ArrowRight") {
       e.preventDefault();
       stepSelectedMove(1);
-    } else if (e.key === "Home") {
+    } else if (e.key === "Home" && tag !== "A" && tag !== "BUTTON") {
       e.preventDefault();
       setSelectedMoveIndex(getMinStepIndex());
-    } else if (e.key === "End") {
+    } else if (e.key === "End" && tag !== "A" && tag !== "BUTTON") {
       e.preventDefault();
       setSelectedMoveIndex(getMaxStepIndex());
     } else if (e.key === "f" || e.key === "F") {
@@ -791,5 +955,6 @@ if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     formatGameSelectDate,
     precomputeGamePositions,
+    isTextEditableTarget,
   };
 }

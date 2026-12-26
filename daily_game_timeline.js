@@ -11,10 +11,20 @@ let sessionGames = []; // all games loaded so far, across all archives
 let sessionArchivesLoaded = 0; // how many of the most-recent archives are loaded
 let sessionUsername = "";
 let sessionGeneration = 0;
+let activeTimelineCleanup = null;
 
-const archiveFetch = typeof createCachedArchiveFetch === "function"
-  ? createCachedArchiveFetch(typeof fetch === "function" ? fetch : null)
-  : (url) => fetch(url);
+const archiveFetch = createCachedArchiveFetch((u) => fetch(u));
+
+function teardownTimeline() {
+  if (typeof activeTimelineCleanup === "function") {
+    activeTimelineCleanup();
+    activeTimelineCleanup = null;
+  }
+  if (typeof document !== "undefined") {
+    const tooltip = el("gameTooltip");
+    if (tooltip) tooltip.style.display = "none";
+  }
+}
 
 // Compute the move-progress curve for a *daily* game: an array of [timeFraction,
 // moveFraction] points (each in [0, 1]) where moveFraction tracks completed
@@ -52,6 +62,80 @@ function getDailyMoveProgressPoints(game) {
   return points;
 }
 
+// Generate DST-safe local wall-clock ticks covering [viewStart, viewEnd] (Unix seconds).
+function generateTimelineTicks(viewStart, viewEnd) {
+  const span = Math.max(1, viewEnd - viewStart);
+  const TARGET_TICKS = 9;
+  const rawInterval = span / TARGET_TICKS;
+
+  const SUB_DAY_HOURS = [1, 2, 4, 6, 12];
+  const DAY_STEPS = [1, 2, 3, 7, 14, 30, 60, 90, 180, 365];
+
+  const ticks = [];
+
+  if (rawInterval < 86400) {
+    let stepHours = 12;
+    for (const h of SUB_DAY_HOURS) {
+      if (h * 3600 >= rawInterval) {
+        stepHours = h;
+        break;
+      }
+    }
+    const cursor = new Date(viewStart * 1000);
+    cursor.setMinutes(0, 0, 0);
+    cursor.setHours(Math.floor(cursor.getHours() / stepHours) * stepHours);
+
+    let guard = 0;
+    while (cursor.getTime() / 1000 <= viewEnd + stepHours * 3600 && guard < 120) {
+      guard++;
+      const ts = Math.floor(cursor.getTime() / 1000);
+      if (ts >= viewStart - stepHours * 3600 && ts <= viewEnd + stepHours * 3600) {
+        const hh = String(cursor.getHours()).padStart(2, "0");
+        const mm = String(cursor.getMinutes()).padStart(2, "0");
+        const mon = cursor.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+        const label = cursor.getHours() === 0 && cursor.getMinutes() === 0 ? mon : `${hh}:${mm}`;
+        ticks.push({ ts, label });
+      }
+      const prevTs = cursor.getTime();
+      cursor.setHours(cursor.getHours() + stepHours);
+      if (cursor.getTime() <= prevTs) {
+        cursor.setTime(prevTs + stepHours * 3600 * 1000);
+      }
+    }
+    return ticks;
+  }
+
+  let stepDays = DAY_STEPS[DAY_STEPS.length - 1];
+  for (const d of DAY_STEPS) {
+    if (d * 86400 >= rawInterval) {
+      stepDays = d;
+      break;
+    }
+  }
+
+  const cursor = new Date(viewStart * 1000);
+  cursor.setHours(0, 0, 0, 0);
+  // Step back one interval so the first visible tick near viewStart isn't skipped.
+  cursor.setDate(cursor.getDate() - stepDays);
+
+  let guard = 0;
+  const showYear = span >= 86400 * 300;
+  while (cursor.getTime() / 1000 <= viewEnd + stepDays * 86400 && guard < 120) {
+    guard++;
+    const ts = Math.floor(cursor.getTime() / 1000);
+    if (ts >= viewStart - stepDays * 86400 && ts <= viewEnd + stepDays * 86400) {
+      const label = cursor.toLocaleDateString(
+        undefined,
+        showYear ? { month: "short", year: "numeric" } : { month: "short", day: "numeric" }
+      );
+      ticks.push({ ts, label });
+    }
+    cursor.setDate(cursor.getDate() + stepDays);
+    cursor.setHours(0, 0, 0, 0);
+  }
+  return ticks;
+}
+
 // Pack non-overlapping dated daily games into compact horizontal rows.
 function packTimelineRows(games, username) {
   const daily = (games || []).filter((g) => g && g.time_class === "daily" && !isBotGame(g));
@@ -71,9 +155,9 @@ function packTimelineRows(games, username) {
 
   sorted.forEach((d) => {
     const { game, start, end } = d;
-    const outcome = getOutcomeClass(game, username);
     const perspective = getGamePerspective(game, username);
-    const opponent = perspective.myColor ? perspective.opponent : getGamePlayerName(game.white, "?");
+    const outcome = getOutcomeClass(game, username);
+    const opponent = perspective.opponent;
     const durSec = end - start;
     const gameUrl = getGameUrl(game);
     const reviewUrl = buildGameReviewUrl(game, username);
@@ -87,25 +171,20 @@ function packTimelineRows(games, username) {
       rowEndTimes[rowIndex] = end;
     }
 
-    const effectiveColor = perspective.myColor || "b";
-    const mySide = effectiveColor === "w" ? game.white : game.black;
-    const oppSide = effectiveColor === "w" ? game.black : game.white;
-    const myResult = (mySide && mySide.result) || "";
-    const oppResult = (oppSide && oppSide.result) || "";
-
     rowData.push({
       game,
       start,
       end,
       outcome,
       opponent,
+      isMatchedUser: Boolean(perspective.myColor),
       durSec,
       gameUrl,
       reviewUrl,
       progressPoints,
       rowIndex,
-      myResult,
-      oppResult,
+      myResult: perspective.myResult,
+      oppResult: perspective.oppResult,
     });
   });
 
@@ -144,11 +223,14 @@ function buildProgressOverlay(points) {
 
 // ── Gantt rendering ────────────────────────────────────────────────────────
 function buildTimeline(games, username) {
+  teardownTimeline();
+
   const chart = el("timelineChart");
   const emptyMsg = el("timeline-empty");
   const { withTimes, packedRows } = packTimelineRows(games, username);
 
   if (withTimes.length === 0) {
+    chart.innerHTML = "";
     chart.style.display = "none";
     emptyMsg.style.display = "";
     return;
@@ -164,9 +246,14 @@ function buildTimeline(games, username) {
 
   const initialViewStart = dataMin - dataPad;
   const initialViewEnd = dataMax + dataPad;
+  const maxSpan = (dataMax - dataMin + 2 * dataPad) * 2;
+  const minPanBound = initialViewStart - maxSpan * 0.25;
+  const maxPanBound = initialViewEnd + maxSpan * 0.25;
+
   let viewStart = initialViewStart;
   let viewEnd = initialViewEnd;
-  let suppressNextBarClick = false;
+  let suppressNextClick = false;
+  let rafId = null;
 
   function viewSpan() {
     return viewEnd - viewStart || 1;
@@ -204,13 +291,28 @@ function buildTimeline(games, username) {
   axisEl.className = "timeline-axis";
   viewport.appendChild(axisEl);
 
+  const bodyWrap = document.createElement("div");
+  bodyWrap.className = "timeline-body";
+  viewport.appendChild(bodyWrap);
+
+  // Single grid-line layer behind all rows (O(ticks) instead of O(rows * ticks))
+  const gridLayerEl = document.createElement("div");
+  gridLayerEl.className = "timeline-grid";
+  gridLayerEl.setAttribute("aria-hidden", "true");
+  bodyWrap.appendChild(gridLayerEl);
+
   const rowsEl = document.createElement("div");
   rowsEl.className = "timeline-rows";
-  viewport.appendChild(rowsEl);
+  bodyWrap.appendChild(rowsEl);
 
   const tooltip = el("gameTooltip");
 
-  function showTooltipAt({ start, end, durSec, outcome, opponent, myResult, oppResult }, x, y) {
+  function hideTooltip() {
+    if (tooltip) tooltip.style.display = "none";
+  }
+
+  function showTooltipAt(item, x, y) {
+    const { start, end, durSec, outcome, opponent, isMatchedUser, myResult, oppResult } = item;
     const startLocal = new Date(start * 1000).toLocaleString();
     const endLocal = new Date(end * 1000).toLocaleString();
     const durStr = fmtSeconds(durSec);
@@ -219,187 +321,195 @@ function buildTimeline(games, username) {
       outcome === "loss" ? "Loss ❌" :
       outcome === "draw" ? "Draw 🤝" : "Unknown ❔";
     const resultMethod = getGameResultMethod(myResult, oppResult, outcome);
+    const header = isMatchedUser ? `vs ${opponent}` : opponent;
     tooltip.textContent = [
-      `vs ${opponent}`,
+      header,
       `Started: ${startLocal}`,
       `Ended:   ${endLocal}`,
       `Duration: ${durStr}`,
       outcomeLabel,
       resultMethod,
-      "Click: review moves · Shift+click: Chess.com",
+      item.reviewUrl ? "Click: review moves · Shift+click: Chess.com" : "Click: open on Chess.com",
     ].filter(Boolean).join("\n");
     positionTooltip(tooltip, x, y, 14, 14);
   }
 
+  // Pre-create row and game-bar DOM nodes once so pan/zoom updates geometry in place without
+  // destroying focused links or recreating SVG polylines on every frame.
+  const renderedRows = packedRows.map((items) => {
+    const rowEl = document.createElement("div");
+    rowEl.className = "timeline-row";
+
+    const barEntries = items.map((item) => {
+      const { outcome, opponent, isMatchedUser, durSec, gameUrl, reviewUrl, progressPoints } = item;
+      const bar = document.createElement("a");
+      bar.className = `game-bar game-bar-${outcome}`;
+      bar.draggable = false;
+      const targetHref = reviewUrl || gameUrl;
+      if (targetHref) {
+        bar.href = targetHref;
+        if (!reviewUrl && gameUrl) {
+          bar.target = "_blank";
+          bar.rel = "noopener noreferrer";
+        }
+      }
+      const labelText = isMatchedUser ? `vs ${opponent}` : opponent;
+      bar.setAttribute("aria-label", `${labelText} (${outcome}), duration ${fmtSeconds(durSec)}`);
+
+      bar.addEventListener("click", (e) => {
+        if (e.shiftKey && gameUrl) {
+          e.preventDefault();
+          window.open(gameUrl, "_blank", "noopener,noreferrer");
+        }
+      });
+
+      if (progressPoints && progressPoints.length > 1) {
+        bar.appendChild(buildProgressOverlay(progressPoints));
+      }
+
+      const barLabel = document.createElement("span");
+      barLabel.className = "game-bar-label";
+      barLabel.textContent = labelText;
+      bar.appendChild(barLabel);
+
+      bar.addEventListener("mouseenter", (e) => showTooltipAt(item, e.clientX, e.clientY));
+      bar.addEventListener("mousemove", (e) => positionTooltip(tooltip, e.clientX, e.clientY, 14, 14));
+      bar.addEventListener("focus", () => {
+        const r = bar.getBoundingClientRect();
+        const maxW = typeof window !== "undefined" && Number.isFinite(window.innerWidth)
+          ? window.innerWidth
+          : r.right;
+        const anchorX = Math.max(0, Math.min(r.right, maxW));
+        showTooltipAt(item, anchorX, r.top);
+      });
+      bar.addEventListener("blur", hideTooltip);
+      bar.addEventListener("mouseleave", () => {
+        if (document.activeElement !== bar) hideTooltip();
+      });
+
+      rowEl.appendChild(bar);
+      return { item, bar };
+    });
+
+    rowsEl.appendChild(rowEl);
+    return { rowEl, barEntries };
+  });
+
   function render() {
-    const span = viewSpan();
+    rafId = null;
+
+    // 1. Axis ticks & single shared vertical grid layer
+    const ticks = generateTimelineTicks(viewStart, viewEnd);
     axisEl.innerHTML = "";
+    gridLayerEl.innerHTML = "";
 
-    const TARGET_TICKS = 9;
-    const rawInterval = span / TARGET_TICKS;
-    const CANDIDATES = [
-      3600, 7200, 14400, 21600, 43200,
-      86400, 172800, 259200, 604800, 1209600, 2592000,
-    ];
-    let tickInterval = CANDIDATES[CANDIDATES.length - 1];
-    for (const c of CANDIDATES) {
-      if (c >= rawInterval) {
-        tickInterval = c;
-        break;
-      }
-    }
+    const axisFrag = document.createDocumentFragment();
+    const gridFrag = document.createDocumentFragment();
 
-    const firstTickRaw = Math.ceil(viewStart / tickInterval) * tickInterval;
-    const midnightOffset = new Date(firstTickRaw * 1000);
-    midnightOffset.setHours(0, 0, 0, 0);
-    const midnightTs = midnightOffset.getTime() / 1000;
-    const firstTick = midnightTs + Math.ceil((firstTickRaw - midnightTs) / tickInterval) * tickInterval;
-
-    for (let t = firstTick; t <= viewEnd + tickInterval; t += tickInterval) {
-      const pct = toPct(t);
+    for (const { ts, label } of ticks) {
+      const pct = toPct(ts);
       if (pct < -5 || pct > 105) continue;
-
-      const d = new Date(t * 1000);
-      let label;
-      if (tickInterval < 86400) {
-        const hh = String(d.getHours()).padStart(2, "0");
-        const mm = String(d.getMinutes()).padStart(2, "0");
-        const mon = d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
-        label = d.getHours() === 0 && d.getMinutes() === 0 ? mon : `${hh}:${mm}`;
-      } else {
-        label = d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
-      }
 
       const tickEl = document.createElement("div");
       tickEl.className = "axis-tick";
       tickEl.style.left = pct + "%";
       tickEl.textContent = label;
-      axisEl.appendChild(tickEl);
+      axisFrag.appendChild(tickEl);
 
       const tickLine = document.createElement("div");
       tickLine.className = "axis-tick-line";
       tickLine.style.left = pct + "%";
-      axisEl.appendChild(tickLine);
-    }
+      axisFrag.appendChild(tickLine);
 
-    rowsEl.innerHTML = "";
-
-    packedRows.forEach((items) => {
-      const hasVisibleItem = items.some(({ start, end }) => {
-        const leftPct = toPct(start);
-        const rightPct = toPct(end);
-        return rightPct >= -1 && leftPct <= 101;
-      });
-      if (!hasVisibleItem) return;
-
-      const row = document.createElement("div");
-      row.className = "timeline-row";
-
-      for (let t = firstTick; t <= viewEnd + tickInterval; t += tickInterval) {
-        const pct = toPct(t);
-        if (pct < -1 || pct > 101) continue;
+      if (pct >= -1 && pct <= 101) {
         const gl = document.createElement("div");
         gl.className = "grid-line";
         gl.style.left = pct + "%";
-        row.appendChild(gl);
+        gridFrag.appendChild(gl);
       }
+    }
+    axisEl.appendChild(axisFrag);
+    gridLayerEl.appendChild(gridFrag);
 
-      items.forEach((item) => {
-        const { start, end, outcome, opponent, durSec, gameUrl, reviewUrl, progressPoints, myResult, oppResult } = item;
-        const leftPct = toPct(start);
-        const rightPct = toPct(end);
+    // 2. Update cached row & bar geometry in place (preserves focus & avoids SVG churn)
+    for (const { rowEl, barEntries } of renderedRows) {
+      let rowVisible = false;
+      for (const { item, bar } of barEntries) {
+        const leftPct = toPct(item.start);
+        const rightPct = toPct(item.end);
+        const isVisible = rightPct >= -1 && leftPct <= 101;
+        if (!isVisible) {
+          bar.style.display = "none";
+          continue;
+        }
+        rowVisible = true;
         const widthPct = Math.max(0.3, rightPct - leftPct);
-
-        if (rightPct < -1 || leftPct > 101) return;
-
-        const bar = document.createElement("a");
-        bar.className = `game-bar game-bar-${outcome}`;
+        bar.style.display = "";
         bar.style.left = leftPct + "%";
         bar.style.width = widthPct + "%";
-        bar.draggable = false;
-        bar.href = reviewUrl || gameUrl || "#";
-        bar.setAttribute("aria-label", `vs ${opponent} (${outcome}), duration ${fmtSeconds(durSec)}`);
+      }
+      rowEl.style.display = rowVisible ? "" : "none";
+    }
+  }
 
-        bar.addEventListener("click", (e) => {
-          if (suppressNextBarClick) {
-            e.preventDefault();
-            e.stopPropagation();
-            suppressNextBarClick = false;
-            return;
-          }
-          if (e.shiftKey && gameUrl) {
-            e.preventDefault();
-            window.open(gameUrl, "_blank", "noopener,noreferrer");
-          }
-        });
-
-        if (progressPoints && progressPoints.length > 1) {
-          bar.appendChild(buildProgressOverlay(progressPoints));
-        }
-
-        const barLabel = document.createElement("span");
-        barLabel.className = "game-bar-label";
-        barLabel.textContent = `vs ${opponent}`;
-        bar.appendChild(barLabel);
-
-        bar.addEventListener("mouseenter", (e) =>
-          showTooltipAt({ start, end, durSec, outcome, opponent, myResult, oppResult }, e.clientX, e.clientY)
-        );
-        bar.addEventListener("mousemove", (e) => {
-          positionTooltip(tooltip, e.clientX, e.clientY, 14, 14);
-        });
-        bar.addEventListener("focus", () => {
-          const r = bar.getBoundingClientRect();
-          showTooltipAt({ start, end, durSec, outcome, opponent, myResult, oppResult }, r.right, r.top);
-        });
-        bar.addEventListener("blur", () => {
-          tooltip.style.display = "none";
-        });
-        bar.addEventListener("mouseleave", () => {
-          if (document.activeElement !== bar) tooltip.style.display = "none";
-        });
-
-        row.appendChild(bar);
-      });
-
-      rowsEl.appendChild(row);
-    });
+  function scheduleRender() {
+    if (typeof requestAnimationFrame !== "function") {
+      render();
+      return;
+    }
+    if (rafId == null) {
+      rafId = requestAnimationFrame(render);
+    }
   }
 
   function clampView() {
     const minSpan = 3600 * 2; // 2 hours minimum zoom
-    const maxSpan = (dataMax - dataMin + 2 * dataPad) * 2;
-    if (viewEnd - viewStart < minSpan) {
+    let span = viewEnd - viewStart;
+    if (span < minSpan) {
       const mid = (viewStart + viewEnd) / 2;
       viewStart = mid - minSpan / 2;
       viewEnd = mid + minSpan / 2;
+      span = minSpan;
     }
-    if (viewEnd - viewStart > maxSpan) {
+    if (span > maxSpan) {
       const mid = (viewStart + viewEnd) / 2;
       viewStart = mid - maxSpan / 2;
       viewEnd = mid + maxSpan / 2;
+      span = maxSpan;
+    }
+    if (viewStart < minPanBound) {
+      viewStart = minPanBound;
+      viewEnd = Math.min(maxPanBound, viewStart + span);
+    }
+    if (viewEnd > maxPanBound) {
+      viewEnd = maxPanBound;
+      viewStart = Math.max(minPanBound, viewEnd - span);
     }
   }
 
   function zoom(factor, pivotTs) {
+    hideTooltip();
     const pivot = pivotTs !== undefined ? pivotTs : (viewStart + viewEnd) / 2;
     viewStart = pivot - (pivot - viewStart) * factor;
     viewEnd = pivot + (viewEnd - pivot) * factor;
     clampView();
-    render();
+    scheduleRender();
   }
 
   function pan(fraction) {
+    hideTooltip();
     const delta = viewSpan() * fraction;
     viewStart += delta;
     viewEnd += delta;
-    render();
+    clampView();
+    scheduleRender();
   }
 
   function resetView() {
+    hideTooltip();
     viewStart = initialViewStart;
     viewEnd = initialViewEnd;
-    render();
+    scheduleRender();
   }
 
   addNavButton("←", "Pan left", () => pan(-0.3));
@@ -409,6 +519,10 @@ function buildTimeline(games, username) {
   addNavButton("→", "Pan right", () => pan(+0.3));
 
   viewport.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      hideTooltip();
+      return;
+    }
     if (e.key === "ArrowLeft") {
       e.preventDefault();
       pan(-0.2);
@@ -427,6 +541,19 @@ function buildTimeline(games, username) {
     }
   });
 
+  // Cancel clicks on bars in the capture phase immediately after a real drag.
+  viewport.addEventListener(
+    "click",
+    (e) => {
+      if (suppressNextClick) {
+        e.preventDefault();
+        e.stopPropagation();
+        suppressNextClick = false;
+      }
+    },
+    true
+  );
+
   viewport.addEventListener(
     "wheel",
     (e) => {
@@ -440,10 +567,11 @@ function buildTimeline(games, username) {
     { passive: false }
   );
 
-  // Drag to pan (suppressing accidental link click when pointer actually dragged)
+  // Drag to pan — ignores <= DRAG_CLICK_THRESHOLD_PX jitter so clicking links works reliably.
   let dragStartX = null;
   let dragStartViewStart = null;
   let dragStartViewEnd = null;
+  let dragViewportWidth = 1;
   let didDrag = false;
 
   viewport.addEventListener("mousedown", (e) => {
@@ -451,56 +579,52 @@ function buildTimeline(games, username) {
     dragStartX = e.clientX;
     dragStartViewStart = viewStart;
     dragStartViewEnd = viewEnd;
+    dragViewportWidth = viewport.getBoundingClientRect().width || 1;
     didDrag = false;
-    suppressNextBarClick = false;
-    viewport.style.cursor = "grabbing";
+    suppressNextClick = false;
   });
 
-  function onWindowMouseMove(e) {
-    if (dragStartX === null) return;
-    const dx = e.clientX - dragStartX;
-    if (Math.abs(dx) > DRAG_CLICK_THRESHOLD_PX) {
-      didDrag = true;
-    }
-    const rect = viewport.getBoundingClientRect();
-    const span = dragStartViewEnd - dragStartViewStart;
-    const delta = -(dx / (rect.width || 1)) * span;
-    viewStart = dragStartViewStart + delta;
-    viewEnd = dragStartViewEnd + delta;
-    render();
-  }
-
-  function onWindowMouseUp() {
+  function endMouseDrag() {
     if (dragStartX === null) return;
     if (didDrag) {
-      suppressNextBarClick = true;
-      setTimeout(() => {
-        suppressNextBarClick = false;
-      }, 0);
+      suppressNextClick = true;
     }
     dragStartX = null;
     didDrag = false;
     viewport.style.cursor = "";
   }
 
-  window.addEventListener("mousemove", onWindowMouseMove);
-  window.addEventListener("mouseup", onWindowMouseUp);
-
-  if (typeof MutationObserver !== "undefined") {
-    const cleanupObserver = new MutationObserver(() => {
-      if (!chart.contains(viewport)) {
-        window.removeEventListener("mousemove", onWindowMouseMove);
-        window.removeEventListener("mouseup", onWindowMouseUp);
-        cleanupObserver.disconnect();
-      }
-    });
-    cleanupObserver.observe(chart, { childList: true });
+  function onWindowMouseMove(e) {
+    if (dragStartX === null) return;
+    if (typeof e.buttons === "number" && e.buttons === 0) {
+      endMouseDrag();
+      return;
+    }
+    const dx = e.clientX - dragStartX;
+    if (!didDrag) {
+      if (Math.abs(dx) <= DRAG_CLICK_THRESHOLD_PX) return;
+      didDrag = true;
+      viewport.style.cursor = "grabbing";
+      hideTooltip();
+    }
+    const span = dragStartViewEnd - dragStartViewStart;
+    const delta = -(dx / dragViewportWidth) * span;
+    viewStart = dragStartViewStart + delta;
+    viewEnd = dragStartViewEnd + delta;
+    clampView();
+    scheduleRender();
   }
 
-  // Touch pan
+  window.addEventListener("mousemove", onWindowMouseMove);
+  window.addEventListener("mouseup", endMouseDrag);
+  window.addEventListener("blur", endMouseDrag);
+
+  // Touch pan — respects drag threshold so tapping bars on touch devices opens cleanly.
   let touchStartX = null;
   let touchViewStart = null;
   let touchViewEnd = null;
+  let touchViewportWidth = 1;
+  let touchDidDrag = false;
 
   viewport.addEventListener(
     "touchstart",
@@ -509,6 +633,9 @@ function buildTimeline(games, username) {
       touchStartX = e.touches[0].clientX;
       touchViewStart = viewStart;
       touchViewEnd = viewEnd;
+      touchViewportWidth = viewport.getBoundingClientRect().width || 1;
+      touchDidDrag = false;
+      suppressNextClick = false;
     },
     { passive: true }
   );
@@ -517,25 +644,44 @@ function buildTimeline(games, username) {
     "touchmove",
     (e) => {
       if (touchStartX === null || e.touches.length !== 1) return;
-      e.preventDefault();
-      const rect = viewport.getBoundingClientRect();
       const dx = e.touches[0].clientX - touchStartX;
+      if (!touchDidDrag) {
+        if (Math.abs(dx) <= DRAG_CLICK_THRESHOLD_PX) return;
+        touchDidDrag = true;
+        hideTooltip();
+      }
+      e.preventDefault();
       const span = touchViewEnd - touchViewStart;
-      const delta = -(dx / (rect.width || 1)) * span;
+      const delta = -(dx / touchViewportWidth) * span;
       viewStart = touchViewStart + delta;
       viewEnd = touchViewEnd + delta;
-      render();
+      clampView();
+      scheduleRender();
     },
     { passive: false }
   );
 
-  viewport.addEventListener(
-    "touchend",
-    () => {
-      touchStartX = null;
-    },
-    { passive: true }
-  );
+  function endTouchDrag() {
+    if (touchDidDrag) {
+      suppressNextClick = true;
+    }
+    touchStartX = null;
+    touchDidDrag = false;
+  }
+
+  viewport.addEventListener("touchend", endTouchDrag, { passive: true });
+  viewport.addEventListener("touchcancel", endTouchDrag, { passive: true });
+
+  activeTimelineCleanup = () => {
+    window.removeEventListener("mousemove", onWindowMouseMove);
+    window.removeEventListener("mouseup", endMouseDrag);
+    window.removeEventListener("blur", endMouseDrag);
+    if (rafId != null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    hideTooltip();
+  };
 
   render();
 }
@@ -561,36 +707,37 @@ function updateStatusText(archivesLoaded) {
 }
 
 async function loadArchivesForUser(username) {
+  const cleanUser = (username || "").trim();
   const generation = ++sessionGeneration;
   const loadBtn = el("loadGamesBtn");
   if (loadBtn) loadBtn.disabled = true;
 
+  teardownTimeline();
   setStatusMessage(el("status"), "Loading archives...", false);
+  el("timelineChart").innerHTML = "";
   el("timelineChart").style.display = "none";
   el("timeline-empty").style.display = "none";
   el("loadMoreBtn").style.display = "none";
   sessionArchives = null;
   sessionGames = [];
   sessionArchivesLoaded = 0;
-  sessionUsername = username;
+  sessionUsername = cleanUser;
 
   try {
-    const url = `https://api.chess.com/pub/player/${encodeURIComponent(username)}/games/archives`;
+    const url = `https://api.chess.com/pub/player/${encodeURIComponent(cleanUser.toLowerCase())}/games/archives`;
     const res = await fetch(url);
     if (generation !== sessionGeneration) return;
-    if (!res.ok) throw new Error(formatChessApiError(res.status, username, "archives"));
+    if (!res.ok) throw new Error(formatChessApiError(res.status, cleanUser, "archives"));
     const data = await res.json();
     if (generation !== sessionGeneration) return;
 
     const rawArchives = Array.isArray(data.archives) ? data.archives : [];
-    const archives = ensureCurrentMonthArchive(rawArchives, username);
+    const archives = ensureCurrentMonthArchive(rawArchives, cleanUser);
     const hasSyntheticCurrentMonth = archives.length > rawArchives.length;
     if (!archives || archives.length === 0) throw new Error("No archives found for user.");
 
-    const { games: loadedGames, archivesLoaded, droppedLatestArchive } = await loadRecentGamesFromArchives(
-      archiveFetch,
-      archives,
-      {
+    const { games: loadedGames, archivesLoaded, droppedLatestArchive, failedArchives, rateLimited } =
+      await loadRecentGamesFromArchives(archiveFetch, archives, {
         minGames: MIN_GAMES_TO_LOAD,
         minArchives: MIN_ARCHIVES_TO_LOAD,
         maxArchives: MAX_ARCHIVES_TO_LOAD,
@@ -603,15 +750,25 @@ async function loadArchivesForUser(username) {
             false
           );
         },
-      }
-    );
+      });
     if (generation !== sessionGeneration) return;
 
     if (droppedLatestArchive) {
       archives.pop();
     }
+    if (rateLimited && loadedGames.length === 0) {
+      throw new Error(formatChessApiError(429, cleanUser, "archives"));
+    }
     if (archives.length === 0) {
       throw new Error("No archives found for user.");
+    }
+    if (failedArchives && failedArchives.length > 0 && loadedGames.length === 0 && archivesLoaded === failedArchives.length) {
+      const firstStatus = failedArchives[0].status;
+      throw new Error(
+        firstStatus
+          ? formatChessApiError(firstStatus, null, "archives")
+          : "Network error while loading archives."
+      );
     }
 
     sessionArchives = archives;
@@ -620,7 +777,7 @@ async function loadArchivesForUser(username) {
 
     updateStatusText(archivesLoaded);
     updateLoadMoreButton();
-    buildTimeline(sessionGames, username);
+    buildTimeline(sessionGames, cleanUser);
   } catch (err) {
     if (generation !== sessionGeneration) return;
     const msg = err instanceof Error ? err.message : String(err);
@@ -701,8 +858,10 @@ initDailyTimelinePage();
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     getDailyMoveProgressPoints,
+    generateTimelineTicks,
     packTimelineRows,
     buildTimeline,
+    teardownTimeline,
     loadArchivesForUser,
     loadAdditionalMonth,
   };
