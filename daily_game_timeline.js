@@ -1,73 +1,33 @@
-const DRAW_RESULTS = new Set(["agreed", "repetition", "stalemate", "insufficient", "50move", "timevsinsufficient"]);
-const LOSS_RESULTS = new Set(["checkmated", "resigned", "timeout", "lose", "abandoned"]);
+// Daily Game Timeline (daily_game_timeline.html)
+
 const MIN_GAMES_TO_LOAD = 20;
 const MIN_ARCHIVES_TO_LOAD = 3; // always load at least the last 3 months
 const MAX_ARCHIVES_TO_LOAD = 6;
+const DRAG_CLICK_THRESHOLD_PX = 4;
 
-// ── Load-more state ────────────────────────────────────────────────────────
-// Tracks the current user's session so the "load additional month" button can
-// fetch further-back archives on demand and append them to the timeline.
-let sessionArchives = null;   // full list of archive URLs, oldest -> newest
-let sessionGames = [];        // all games loaded so far, across all archives
+// ── Session & load-more state ──────────────────────────────────────────────
+let sessionArchives = null; // full list of archive URLs, oldest -> newest
+let sessionGames = []; // all games loaded so far, across all archives
 let sessionArchivesLoaded = 0; // how many of the most-recent archives are loaded
 let sessionUsername = "";
+let sessionGeneration = 0;
 
-// ── URL helpers (mirrors app.js) ─────────────────────────────────────────
-function getUsernameFromUrl() {
-  const params = new URLSearchParams(window.location.search);
-  return params.get("user") || params.get("username") || "";
-}
-
-function updateUsernameInUrl(username) {
-  const params = new URLSearchParams(window.location.search);
-  params.set("user", username);
-  const newUrl = `${window.location.pathname}?${params.toString()}${window.location.hash}`;
-  window.history.replaceState(null, "", newUrl);
-}
-
-// ── Game helpers ─────────────────────────────────────────────────────────
-function getGamePlayerName(player, fallback) {
-  if (!player) return fallback;
-  if (typeof player === "string") return player;
-  return player.username || fallback;
-}
-
-function getOutcomeClass(game, username) {
-  const white = getGamePlayerName(game.white, "").toLowerCase();
-  const uname = (username || "").trim().toLowerCase();
-  const myColor = uname && white === uname ? "w" : "b";
-  const mySide = myColor === "w" ? game.white : game.black;
-  const oppSide = myColor === "w" ? game.black : game.white;
-  const myResult  = (mySide  && mySide.result)  || "";
-  const oppResult = (oppSide && oppSide.result) || "";
-  if (myResult === "win" || LOSS_RESULTS.has(oppResult)) return "win";
-  if (DRAW_RESULTS.has(myResult) || DRAW_RESULTS.has(oppResult)) return "draw";
-  if (LOSS_RESULTS.has(myResult) || oppResult === "win") return "loss";
-  return "unknown";
-}
-
-// chess.com game URLs look like:
-//   https://www.chess.com/game/daily/12345678
-// The URL is usually in the PGN [Link "..."] tag, falling back to constructing from game.url.
-function getGameUrl(game) {
-  const pgn = game.pgn || "";
-  const m = pgn.match(/\[Link\s+"([^"]+)"\]/);
-  return (m && m[1]) || game.url || null;
-}
+const archiveFetch = typeof createCachedArchiveFetch === "function"
+  ? createCachedArchiveFetch(typeof fetch === "function" ? fetch : null)
+  : (url) => fetch(url);
 
 // Compute the move-progress curve for a *daily* game: an array of [timeFraction,
 // moveFraction] points (each in [0, 1]) where moveFraction tracks completed
 // half-moves (plies) as a fraction of total half-moves, over the game's elapsed time.
-// per-move durations derived from PGN %clk annotations (daily-game heuristic:
-// %clk * 10 = move duration — see computeDurations in utils.js). Only valid for
-// daily games; buildTimeline only calls this for games with time_class "daily".
-// Returns null when there isn't enough reliable data (no PGN, no moves, no
-// usable durations, or too many moves are missing duration data).
+// Returns null when there isn't enough reliable data.
 function getDailyMoveProgressPoints(game) {
-  const pgn = game.pgn || "";
+  const pgn = (game && game.pgn) || "";
   if (!pgn) return null;
   const parsedMoves = parseMovesWithClocks(pgn);
-  const totalMoves = parsedMoves.reduce((n, m) => n + (m.white && m.white.san ? 1 : 0) + (m.black && m.black.san ? 1 : 0), 0);
+  const totalMoves = parsedMoves.reduce(
+    (n, m) => n + (m.white && m.white.san ? 1 : 0) + (m.black && m.black.san ? 1 : 0),
+    0
+  );
   if (totalMoves === 0) return null;
 
   const timeControl = getPgnTag(pgn, "TimeControl") || game.time_control || null;
@@ -75,13 +35,11 @@ function getDailyMoveProgressPoints(game) {
   const flatMoves = computeDurations(parsedMoves, initial, increment, { isDaily: true });
   if (flatMoves.length === 0) return null;
 
-  // If too many moves are missing usable duration data, the resulting curve
-  // would contain misleading flat segments rather than reflecting real timing,
-  // so skip the overlay entirely in that case.
-  const missingCount = flatMoves.filter(m => !Number.isFinite(m.duration)).length;
+  // Skip the overlay if more than 20% of moves lack usable duration data.
+  const missingCount = flatMoves.filter((m) => !Number.isFinite(m.duration)).length;
   if (missingCount / flatMoves.length > 0.2) return null;
 
-  const durations = flatMoves.map(m => (Number.isFinite(m.duration) ? Math.max(0, m.duration) : 0));
+  const durations = flatMoves.map((m) => (Number.isFinite(m.duration) ? Math.max(0, m.duration) : 0));
   const totalDuration = durations.reduce((a, b) => a + b, 0);
   if (totalDuration <= 0) return null;
 
@@ -92,6 +50,76 @@ function getDailyMoveProgressPoints(game) {
     points.push([cumDur / totalDuration, (i + 1) / flatMoves.length]);
   });
   return points;
+}
+
+// Pack non-overlapping dated daily games into compact horizontal rows.
+function packTimelineRows(games, username) {
+  const daily = (games || []).filter((g) => g && g.time_class === "daily" && !isBotGame(g));
+  const dated = daily.filter((g) => Number.isFinite(getGameEndTime(g)));
+
+  const withTimes = dated
+    .map((g) => {
+      const end = getGameEndTime(g);
+      const start = getGameStartTime(g, 86400);
+      return { game: g, start, end };
+    })
+    .filter((d) => Number.isFinite(d.start) && Number.isFinite(d.end) && d.start < d.end);
+
+  const sorted = [...withTimes].sort((a, b) => a.start - b.start);
+  const rowEndTimes = [];
+  const rowData = [];
+
+  sorted.forEach((d) => {
+    const { game, start, end } = d;
+    const outcome = getOutcomeClass(game, username);
+    const perspective = getGamePerspective(game, username);
+    const opponent = perspective.myColor ? perspective.opponent : getGamePlayerName(game.white, "?");
+    const durSec = end - start;
+    const gameUrl = getGameUrl(game);
+    const reviewUrl = buildGameReviewUrl(game, username);
+    const progressPoints = getDailyMoveProgressPoints(game);
+
+    let rowIndex = rowEndTimes.findIndex((rowEnd) => rowEnd <= start);
+    if (rowIndex === -1) {
+      rowIndex = rowEndTimes.length;
+      rowEndTimes.push(end);
+    } else {
+      rowEndTimes[rowIndex] = end;
+    }
+
+    const effectiveColor = perspective.myColor || "b";
+    const mySide = effectiveColor === "w" ? game.white : game.black;
+    const oppSide = effectiveColor === "w" ? game.black : game.white;
+    const myResult = (mySide && mySide.result) || "";
+    const oppResult = (oppSide && oppSide.result) || "";
+
+    rowData.push({
+      game,
+      start,
+      end,
+      outcome,
+      opponent,
+      durSec,
+      gameUrl,
+      reviewUrl,
+      progressPoints,
+      rowIndex,
+      myResult,
+      oppResult,
+    });
+  });
+
+  const rowsByIndex = new Map();
+  rowData.forEach((item) => {
+    if (!rowsByIndex.has(item.rowIndex)) rowsByIndex.set(item.rowIndex, []);
+    rowsByIndex.get(item.rowIndex).push(item);
+  });
+
+  const packedRows = Array.from(rowsByIndex.entries())
+    .sort(([a], [b]) => a - b)
+    .map(([, items]) => items);
+
+  return { withTimes, packedRows };
 }
 
 // Build the SVG overlay element showing move progress over time for a game bar.
@@ -114,44 +142,11 @@ function buildProgressOverlay(points) {
   return svg;
 }
 
-// ── Gantt rendering ──────────────────────────────────────────────────────
-
+// ── Gantt rendering ────────────────────────────────────────────────────────
 function buildTimeline(games, username) {
-  // Only daily games between human players.
-  const daily = games.filter(g => g.time_class === "daily" && !isBotGame(g));
   const chart = el("timelineChart");
   const emptyMsg = el("timeline-empty");
-
-  if (daily.length === 0) {
-    chart.style.display = "none";
-    emptyMsg.style.display = "";
-    return;
-  }
-  emptyMsg.style.display = "none";
-  chart.style.display = "";
-  chart.innerHTML = "";
-
-  // Games with end_time
-  const dated = daily.filter(g => g.end_time);
-
-  function getStartTime(g) {
-    if (g.start_time) return g.start_time;
-    const pgn = g.pgn || "";
-    const dateTag = getPgnTag(pgn, "Date");
-    const startTag = getPgnTag(pgn, "StartTime");
-    if (dateTag && startTag) {
-      const iso = dateTag.replace(/\./g, "-") + "T" + startTag;
-      const ts = Math.floor(Date.parse(iso) / 1000);
-      if (!isNaN(ts)) return ts;
-    }
-    return g.end_time - 86400;
-  }
-
-  const withTimes = dated.map(g => ({
-    game: g,
-    start: getStartTime(g),
-    end: g.end_time,
-  })).filter(d => d.start < d.end);
+  const { withTimes, packedRows } = packTimelineRows(games, username);
 
   if (withTimes.length === 0) {
     chart.style.display = "none";
@@ -159,105 +154,70 @@ function buildTimeline(games, username) {
     return;
   }
 
-  // ── View state (Unix seconds) ──────────────────────────────────────────
-  // The visible window [viewStart, viewEnd] is a range of Unix timestamps.
-  // Initial view: pad slightly around the full data range.
-  const dataMin = Math.min(...withTimes.map(d => d.start));
-  const dataMax = Math.max(...withTimes.map(d => d.end));
+  emptyMsg.style.display = "none";
+  chart.style.display = "";
+  chart.innerHTML = "";
+
+  const dataMin = Math.min(...withTimes.map((d) => d.start));
+  const dataMax = Math.max(...withTimes.map((d) => d.end));
   const dataPad = Math.max((dataMax - dataMin) * 0.04, 3600 * 6);
 
-  let viewStart = dataMin - dataPad;
-  let viewEnd   = dataMax + dataPad;
+  const initialViewStart = dataMin - dataPad;
+  const initialViewEnd = dataMax + dataPad;
+  let viewStart = initialViewStart;
+  let viewEnd = initialViewEnd;
+  let suppressNextBarClick = false;
 
-  // ── Helpers ────────────────────────────────────────────────────────────
-  function viewSpan() { return viewEnd - viewStart || 1; }
+  function viewSpan() {
+    return viewEnd - viewStart || 1;
+  }
 
-  // Convert a Unix timestamp to a CSS left-percentage within the current view.
   function toPct(ts) {
     return ((ts - viewStart) / viewSpan()) * 100;
   }
 
-  // ── Root elements ──────────────────────────────────────────────────────
-  // Nav bar (prev / zoom out / zoom in / next)
+  // Nav bar (prev / zoom out / zoom in / reset / next)
   const navBar = document.createElement("div");
   navBar.className = "timeline-nav";
-  navBar.innerHTML = `
-    <button class="tl-nav-btn" id="tl-prev" title="Pan left">&#8592;</button>
-    <button class="tl-nav-btn" id="tl-zoom-out" title="Zoom out">&#8722;</button>
-    <button class="tl-nav-btn" id="tl-zoom-in" title="Zoom in">+</button>
-    <button class="tl-nav-btn" id="tl-next" title="Pan right">&#8594;</button>
-  `;
+  function addNavButton(text, title, onClick) {
+    const btn = document.createElement("button");
+    btn.className = "tl-nav-btn";
+    btn.type = "button";
+    btn.title = title;
+    btn.setAttribute("aria-label", title);
+    btn.textContent = text;
+    btn.addEventListener("click", onClick);
+    navBar.appendChild(btn);
+    return btn;
+  }
   chart.appendChild(navBar);
 
-  // Scrollable viewport
+  // Scrollable / keyboard-focusable viewport
   const viewport = document.createElement("div");
   viewport.className = "timeline-viewport";
+  viewport.tabIndex = 0;
+  viewport.setAttribute("role", "region");
+  viewport.setAttribute("aria-label", "Daily games timeline (use arrow keys to pan, + or - to zoom)");
   chart.appendChild(viewport);
 
-  // Axis
   const axisEl = document.createElement("div");
   axisEl.className = "timeline-axis";
   viewport.appendChild(axisEl);
 
-  // Rows container
   const rowsEl = document.createElement("div");
   rowsEl.className = "timeline-rows";
   viewport.appendChild(rowsEl);
 
-  // Tooltip
   const tooltip = el("gameTooltip");
-
-  // ── Build game rows ────────────────────────────────────────────────────
-  // Pack intervals into rows so games with non-overlapping time ranges share a row,
-  // while overlapping games stay on separate rows to remain readable.
-  const sorted = [...withTimes].sort((a, b) => a.start - b.start);
-
-  const rowEndTimes = [];
-  const rowData = [];
-  sorted.forEach(d => {
-    const { game, start, end } = d;
-    const outcome = getOutcomeClass(game, username);
-    const opponent = getGamePlayerName(
-      (username || "").trim().toLowerCase() === getGamePlayerName(game.white, "").toLowerCase()
-        ? game.black : game.white,
-      "?"
-    );
-    const durSec = end - start;
-    const gameUrl = getGameUrl(game);
-    const progressPoints = getDailyMoveProgressPoints(game);
-
-    let rowIndex = rowEndTimes.findIndex(rowEnd => rowEnd <= start);
-    if (rowIndex === -1) {
-      rowIndex = rowEndTimes.length;
-      rowEndTimes.push(end);
-    } else {
-      rowEndTimes[rowIndex] = end;
-    }
-
-    const uname = (username || "").trim().toLowerCase();
-    const whiteName = getGamePlayerName(game.white, "").toLowerCase();
-    const isUserWhite = uname === whiteName;
-    const mySide = isUserWhite ? game.white : game.black;
-    const oppSide = isUserWhite ? game.black : game.white;
-    const myResult = (mySide && mySide.result) || "";
-    const oppResult = (oppSide && oppSide.result) || "";
-
-    rowData.push({ game, start, end, outcome, opponent, durSec, gameUrl, progressPoints, rowIndex, myResult, oppResult });
-  });
-
-  const rowsByIndex = new Map();
-  rowData.forEach(item => {
-    if (!rowsByIndex.has(item.rowIndex)) rowsByIndex.set(item.rowIndex, []);
-    rowsByIndex.get(item.rowIndex).push(item);
-  });
-
-  const packedRows = Array.from(rowsByIndex.entries()).sort(([a], [b]) => a - b).map(([, items]) => items);
 
   function showTooltipAt({ start, end, durSec, outcome, opponent, myResult, oppResult }, x, y) {
     const startLocal = new Date(start * 1000).toLocaleString();
-    const endLocal   = new Date(end   * 1000).toLocaleString();
+    const endLocal = new Date(end * 1000).toLocaleString();
     const durStr = fmtSeconds(durSec);
-    const outcomeLabel = outcome === "win" ? "Win ✅" : outcome === "loss" ? "Loss ❌" : outcome === "draw" ? "Draw 🤝" : "Unknown ❔";
+    const outcomeLabel =
+      outcome === "win" ? "Win ✅" :
+      outcome === "loss" ? "Loss ❌" :
+      outcome === "draw" ? "Draw 🤝" : "Unknown ❔";
     const resultMethod = getGameResultMethod(myResult, oppResult, outcome);
     tooltip.textContent = [
       `vs ${opponent}`,
@@ -266,38 +226,30 @@ function buildTimeline(games, username) {
       `Duration: ${durStr}`,
       outcomeLabel,
       resultMethod,
+      "Click: review moves · Shift+click: Chess.com",
     ].filter(Boolean).join("\n");
-    tooltip.style.left = (x + 14) + "px";
-    tooltip.style.top  = (y + 14) + "px";
-    tooltip.style.display = "block";
+    positionTooltip(tooltip, x, y, 14, 14);
   }
 
-  // ── Render function ────────────────────────────────────────────────────
   function render() {
     const span = viewSpan();
-
-    // ── Axis ticks ──────────────────────────────────────────────────────
     axisEl.innerHTML = "";
 
-    // Choose a tick interval based on the visible span.
-    // Aim for roughly 6–12 ticks across the view.
     const TARGET_TICKS = 9;
     const rawInterval = span / TARGET_TICKS;
-    // Candidate intervals: 1h, 2h, 4h, 6h, 12h, 1d, 2d, 3d, 7d, 14d, 30d
     const CANDIDATES = [
       3600, 7200, 14400, 21600, 43200,
       86400, 172800, 259200, 604800, 1209600, 2592000,
     ];
     let tickInterval = CANDIDATES[CANDIDATES.length - 1];
     for (const c of CANDIDATES) {
-      if (c >= rawInterval) { tickInterval = c; break; }
+      if (c >= rawInterval) {
+        tickInterval = c;
+        break;
+      }
     }
 
-    // Snap the first tick to a clean boundary.
-    // For sub-day intervals, snap to midnight + N * interval.
-    // For multi-day intervals, snap to start-of-day.
     const firstTickRaw = Math.ceil(viewStart / tickInterval) * tickInterval;
-    // Snap to a clean clock boundary aligned to midnight local time.
     const midnightOffset = new Date(firstTickRaw * 1000);
     midnightOffset.setHours(0, 0, 0, 0);
     const midnightTs = midnightOffset.getTime() / 1000;
@@ -310,7 +262,6 @@ function buildTimeline(games, username) {
       const d = new Date(t * 1000);
       let label;
       if (tickInterval < 86400) {
-        // Show date + time for sub-day ticks
         const hh = String(d.getHours()).padStart(2, "0");
         const mm = String(d.getMinutes()).padStart(2, "0");
         const mon = d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
@@ -331,7 +282,6 @@ function buildTimeline(games, username) {
       axisEl.appendChild(tickLine);
     }
 
-    // ── Rows ────────────────────────────────────────────────────────────
     rowsEl.innerHTML = "";
 
     packedRows.forEach((items) => {
@@ -341,10 +291,10 @@ function buildTimeline(games, username) {
         return rightPct >= -1 && leftPct <= 101;
       });
       if (!hasVisibleItem) return;
+
       const row = document.createElement("div");
       row.className = "timeline-row";
 
-      // Grid lines for this row (reuse same tick positions)
       for (let t = firstTick; t <= viewEnd + tickInterval; t += tickInterval) {
         const pct = toPct(t);
         if (pct < -1 || pct > 101) continue;
@@ -354,24 +304,34 @@ function buildTimeline(games, username) {
         row.appendChild(gl);
       }
 
-      items.forEach(({ game, start, end, outcome, opponent, durSec, gameUrl, progressPoints, myResult, oppResult }) => {
-        const leftPct  = toPct(start);
+      items.forEach((item) => {
+        const { start, end, outcome, opponent, durSec, gameUrl, reviewUrl, progressPoints, myResult, oppResult } = item;
+        const leftPct = toPct(start);
         const rightPct = toPct(end);
         const widthPct = Math.max(0.3, rightPct - leftPct);
 
-        // Skip bars that are entirely outside the view
         if (rightPct < -1 || leftPct > 101) return;
 
         const bar = document.createElement("a");
         bar.className = `game-bar game-bar-${outcome}`;
         bar.style.left = leftPct + "%";
         bar.style.width = widthPct + "%";
+        bar.draggable = false;
+        bar.href = reviewUrl || gameUrl || "#";
+        bar.setAttribute("aria-label", `vs ${opponent} (${outcome}), duration ${fmtSeconds(durSec)}`);
 
-        if (gameUrl) {
-          bar.href = gameUrl;
-          bar.target = "_blank";
-          bar.rel = "noopener noreferrer";
-        }
+        bar.addEventListener("click", (e) => {
+          if (suppressNextBarClick) {
+            e.preventDefault();
+            e.stopPropagation();
+            suppressNextBarClick = false;
+            return;
+          }
+          if (e.shiftKey && gameUrl) {
+            e.preventDefault();
+            window.open(gameUrl, "_blank", "noopener,noreferrer");
+          }
+        });
 
         if (progressPoints && progressPoints.length > 1) {
           bar.appendChild(buildProgressOverlay(progressPoints));
@@ -382,17 +342,22 @@ function buildTimeline(games, username) {
         barLabel.textContent = `vs ${opponent}`;
         bar.appendChild(barLabel);
 
-        bar.addEventListener("mouseenter", e => showTooltipAt({ start, end, durSec, outcome, opponent, myResult, oppResult }, e.clientX, e.clientY));
-        bar.addEventListener("mousemove",  e => {
-          tooltip.style.left = (e.clientX + 14) + "px";
-          tooltip.style.top  = (e.clientY + 14) + "px";
+        bar.addEventListener("mouseenter", (e) =>
+          showTooltipAt({ start, end, durSec, outcome, opponent, myResult, oppResult }, e.clientX, e.clientY)
+        );
+        bar.addEventListener("mousemove", (e) => {
+          positionTooltip(tooltip, e.clientX, e.clientY, 14, 14);
         });
         bar.addEventListener("focus", () => {
           const r = bar.getBoundingClientRect();
           showTooltipAt({ start, end, durSec, outcome, opponent, myResult, oppResult }, r.right, r.top);
         });
-        bar.addEventListener("blur",       () => { tooltip.style.display = "none"; });
-        bar.addEventListener("mouseleave", () => { tooltip.style.display = "none"; });
+        bar.addEventListener("blur", () => {
+          tooltip.style.display = "none";
+        });
+        bar.addEventListener("mouseleave", () => {
+          if (document.activeElement !== bar) tooltip.style.display = "none";
+        });
 
         row.appendChild(bar);
       });
@@ -401,27 +366,25 @@ function buildTimeline(games, username) {
     });
   }
 
-  // ── Zoom & pan helpers ─────────────────────────────────────────────────
   function clampView() {
-    const minSpan = 3600 * 2;   // 2 hours minimum zoom
+    const minSpan = 3600 * 2; // 2 hours minimum zoom
     const maxSpan = (dataMax - dataMin + 2 * dataPad) * 2;
     if (viewEnd - viewStart < minSpan) {
       const mid = (viewStart + viewEnd) / 2;
       viewStart = mid - minSpan / 2;
-      viewEnd   = mid + minSpan / 2;
+      viewEnd = mid + minSpan / 2;
     }
     if (viewEnd - viewStart > maxSpan) {
       const mid = (viewStart + viewEnd) / 2;
       viewStart = mid - maxSpan / 2;
-      viewEnd   = mid + maxSpan / 2;
+      viewEnd = mid + maxSpan / 2;
     }
   }
 
   function zoom(factor, pivotTs) {
-    // factor < 1 → zoom in; factor > 1 → zoom out
     const pivot = pivotTs !== undefined ? pivotTs : (viewStart + viewEnd) / 2;
     viewStart = pivot - (pivot - viewStart) * factor;
-    viewEnd   = pivot + (viewEnd   - pivot) * factor;
+    viewEnd = pivot + (viewEnd - pivot) * factor;
     clampView();
     render();
   }
@@ -429,105 +392,159 @@ function buildTimeline(games, username) {
   function pan(fraction) {
     const delta = viewSpan() * fraction;
     viewStart += delta;
-    viewEnd   += delta;
+    viewEnd += delta;
     render();
   }
 
-  // ── Nav buttons ────────────────────────────────────────────────────────
-  navBar.querySelector("#tl-prev").addEventListener("click",     () => pan(-0.3));
-  navBar.querySelector("#tl-next").addEventListener("click",     () => pan(+0.3));
-  navBar.querySelector("#tl-zoom-in").addEventListener("click",  () => zoom(0.6));
-  navBar.querySelector("#tl-zoom-out").addEventListener("click", () => zoom(1.6));
+  function resetView() {
+    viewStart = initialViewStart;
+    viewEnd = initialViewEnd;
+    render();
+  }
 
-  // ── Mouse wheel zoom ───────────────────────────────────────────────────
-  viewport.addEventListener("wheel", e => {
-    e.preventDefault();
-    const rect = viewport.getBoundingClientRect();
-    const frac = (e.clientX - rect.left) / rect.width;
-    const pivotTs = viewStart + frac * viewSpan();
-    const factor = e.deltaY > 0 ? 1.25 : 0.8;
-    zoom(factor, pivotTs);
-  }, { passive: false });
+  addNavButton("←", "Pan left", () => pan(-0.3));
+  addNavButton("−", "Zoom out", () => zoom(1.6));
+  addNavButton("+", "Zoom in", () => zoom(0.6));
+  addNavButton("Reset", "Reset zoom", resetView);
+  addNavButton("→", "Pan right", () => pan(+0.3));
 
-  // ── Drag to pan ────────────────────────────────────────────────────────
+  viewport.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      pan(-0.2);
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      pan(+0.2);
+    } else if (e.key === "+" || e.key === "=") {
+      e.preventDefault();
+      zoom(0.7);
+    } else if (e.key === "-" || e.key === "_") {
+      e.preventDefault();
+      zoom(1.4);
+    } else if (e.key === "0") {
+      e.preventDefault();
+      resetView();
+    }
+  });
+
+  viewport.addEventListener(
+    "wheel",
+    (e) => {
+      e.preventDefault();
+      const rect = viewport.getBoundingClientRect();
+      const frac = (e.clientX - rect.left) / (rect.width || 1);
+      const pivotTs = viewStart + frac * viewSpan();
+      const factor = e.deltaY > 0 ? 1.25 : 0.8;
+      zoom(factor, pivotTs);
+    },
+    { passive: false }
+  );
+
+  // Drag to pan (suppressing accidental link click when pointer actually dragged)
   let dragStartX = null;
   let dragStartViewStart = null;
   let dragStartViewEnd = null;
+  let didDrag = false;
 
-  viewport.addEventListener("mousedown", e => {
+  viewport.addEventListener("mousedown", (e) => {
     if (e.button !== 0) return;
     dragStartX = e.clientX;
     dragStartViewStart = viewStart;
-    dragStartViewEnd   = viewEnd;
+    dragStartViewEnd = viewEnd;
+    didDrag = false;
+    suppressNextBarClick = false;
     viewport.style.cursor = "grabbing";
   });
 
   function onWindowMouseMove(e) {
     if (dragStartX === null) return;
-    const rect = viewport.getBoundingClientRect();
     const dx = e.clientX - dragStartX;
+    if (Math.abs(dx) > DRAG_CLICK_THRESHOLD_PX) {
+      didDrag = true;
+    }
+    const rect = viewport.getBoundingClientRect();
     const span = dragStartViewEnd - dragStartViewStart;
-    const delta = -(dx / rect.width) * span;
+    const delta = -(dx / (rect.width || 1)) * span;
     viewStart = dragStartViewStart + delta;
-    viewEnd   = dragStartViewEnd   + delta;
+    viewEnd = dragStartViewEnd + delta;
     render();
   }
 
   function onWindowMouseUp() {
     if (dragStartX === null) return;
+    if (didDrag) {
+      suppressNextBarClick = true;
+      setTimeout(() => {
+        suppressNextBarClick = false;
+      }, 0);
+    }
     dragStartX = null;
+    didDrag = false;
     viewport.style.cursor = "";
   }
 
   window.addEventListener("mousemove", onWindowMouseMove);
-  window.addEventListener("mouseup",   onWindowMouseUp);
+  window.addEventListener("mouseup", onWindowMouseUp);
 
-  // Clean up window listeners when the chart is rebuilt (loadGamesBtn re-calls buildTimeline).
-  // Use a MutationObserver to detect when the chart element is emptied/replaced.
-  const cleanupObserver = new MutationObserver(() => {
-    if (!chart.contains(viewport)) {
-      window.removeEventListener("mousemove", onWindowMouseMove);
-      window.removeEventListener("mouseup",   onWindowMouseUp);
-      cleanupObserver.disconnect();
-    }
-  });
-  cleanupObserver.observe(chart, { childList: true });
+  if (typeof MutationObserver !== "undefined") {
+    const cleanupObserver = new MutationObserver(() => {
+      if (!chart.contains(viewport)) {
+        window.removeEventListener("mousemove", onWindowMouseMove);
+        window.removeEventListener("mouseup", onWindowMouseUp);
+        cleanupObserver.disconnect();
+      }
+    });
+    cleanupObserver.observe(chart, { childList: true });
+  }
 
-  // ── Touch pan ──────────────────────────────────────────────────────────
+  // Touch pan
   let touchStartX = null;
   let touchViewStart = null;
   let touchViewEnd = null;
 
-  viewport.addEventListener("touchstart", e => {
-    if (e.touches.length !== 1) return;
-    touchStartX = e.touches[0].clientX;
-    touchViewStart = viewStart;
-    touchViewEnd   = viewEnd;
-  }, { passive: true });
+  viewport.addEventListener(
+    "touchstart",
+    (e) => {
+      if (e.touches.length !== 1) return;
+      touchStartX = e.touches[0].clientX;
+      touchViewStart = viewStart;
+      touchViewEnd = viewEnd;
+    },
+    { passive: true }
+  );
 
-  viewport.addEventListener("touchmove", e => {
-    if (touchStartX === null || e.touches.length !== 1) return;
-    e.preventDefault();
-    const rect = viewport.getBoundingClientRect();
-    const dx = e.touches[0].clientX - touchStartX;
-    const span = touchViewEnd - touchViewStart;
-    const delta = -(dx / rect.width) * span;
-    viewStart = touchViewStart + delta;
-    viewEnd   = touchViewEnd   + delta;
-    render();
-  }, { passive: false });
+  viewport.addEventListener(
+    "touchmove",
+    (e) => {
+      if (touchStartX === null || e.touches.length !== 1) return;
+      e.preventDefault();
+      const rect = viewport.getBoundingClientRect();
+      const dx = e.touches[0].clientX - touchStartX;
+      const span = touchViewEnd - touchViewStart;
+      const delta = -(dx / (rect.width || 1)) * span;
+      viewStart = touchViewStart + delta;
+      viewEnd = touchViewEnd + delta;
+      render();
+    },
+    { passive: false }
+  );
 
-  viewport.addEventListener("touchend", () => { touchStartX = null; }, { passive: true });
+  viewport.addEventListener(
+    "touchend",
+    () => {
+      touchStartX = null;
+    },
+    { passive: true }
+  );
 
-  // ── Initial render ─────────────────────────────────────────────────────
   render();
 }
 
-// ── Load games ───────────────────────────────────────────────────────────
+// ── Load games ─────────────────────────────────────────────────────────────
 function updateLoadMoreButton() {
   const btn = el("loadMoreBtn");
-  const hasMoreArchives = !!sessionArchives &&
-    sessionArchivesLoaded < sessionArchives.length;
+  if (!btn) return;
+  const hasMoreArchives = Boolean(sessionArchives && sessionArchivesLoaded < sessionArchives.length);
   btn.style.display = hasMoreArchives ? "" : "none";
   btn.disabled = false;
   btn.textContent = "Load additional month";
@@ -535,13 +552,20 @@ function updateLoadMoreButton() {
 
 function updateStatusText(archivesLoaded) {
   const archiveWord = archivesLoaded === 1 ? "archive" : "archives";
-  const dailyCount = sessionGames.filter(g => g.time_class === "daily").length;
-  el("status").textContent =
-    `Loaded ${sessionGames.length} games (${dailyCount} daily) from ${archivesLoaded} recent ${archiveWord}.`;
+  const dailyCount = sessionGames.filter((g) => g.time_class === "daily" && !isBotGame(g)).length;
+  setStatusMessage(
+    el("status"),
+    `Loaded ${sessionGames.length} games (${dailyCount} daily) from ${archivesLoaded} recent ${archiveWord}.`,
+    false
+  );
 }
 
 async function loadArchivesForUser(username) {
-  el("status").textContent = "Loading archives...";
+  const generation = ++sessionGeneration;
+  const loadBtn = el("loadGamesBtn");
+  if (loadBtn) loadBtn.disabled = true;
+
+  setStatusMessage(el("status"), "Loading archives...", false);
   el("timelineChart").style.display = "none";
   el("timeline-empty").style.display = "none";
   el("loadMoreBtn").style.display = "none";
@@ -549,25 +573,46 @@ async function loadArchivesForUser(username) {
   sessionGames = [];
   sessionArchivesLoaded = 0;
   sessionUsername = username;
+
   try {
     const url = `https://api.chess.com/pub/player/${encodeURIComponent(username)}/games/archives`;
     const res = await fetch(url);
-    if (!res.ok) throw new Error("Could not fetch archives: " + res.status);
+    if (generation !== sessionGeneration) return;
+    if (!res.ok) throw new Error(formatChessApiError(res.status, username, "archives"));
     const data = await res.json();
-    let archives = data.archives || [];
-    archives = ensureCurrentMonthArchive(archives, username);
+    if (generation !== sessionGeneration) return;
+
+    const rawArchives = Array.isArray(data.archives) ? data.archives : [];
+    const archives = ensureCurrentMonthArchive(rawArchives, username);
+    const hasSyntheticCurrentMonth = archives.length > rawArchives.length;
     if (!archives || archives.length === 0) throw new Error("No archives found for user.");
 
-    const { games: loadedGames, archivesLoaded } = await loadRecentGamesFromArchives(fetch, archives, {
-      minGames: MIN_GAMES_TO_LOAD,
-      minArchives: MIN_ARCHIVES_TO_LOAD,
-      maxArchives: MAX_ARCHIVES_TO_LOAD,
-      onArchiveLoadStart: (archiveIndex) => {
-        el("status").textContent = archiveIndex === 0
-          ? "Loading latest archive..."
-          : "Loading previous archive...";
-      },
-    });
+    const { games: loadedGames, archivesLoaded, droppedLatestArchive } = await loadRecentGamesFromArchives(
+      archiveFetch,
+      archives,
+      {
+        minGames: MIN_GAMES_TO_LOAD,
+        minArchives: MIN_ARCHIVES_TO_LOAD,
+        maxArchives: MAX_ARCHIVES_TO_LOAD,
+        hasSyntheticCurrentMonth,
+        onArchiveLoadStart: (archiveIndex) => {
+          if (generation !== sessionGeneration) return;
+          setStatusMessage(
+            el("status"),
+            archiveIndex === 0 ? "Loading latest archive..." : "Loading previous archive...",
+            false
+          );
+        },
+      }
+    );
+    if (generation !== sessionGeneration) return;
+
+    if (droppedLatestArchive) {
+      archives.pop();
+    }
+    if (archives.length === 0) {
+      throw new Error("No archives found for user.");
+    }
 
     sessionArchives = archives;
     sessionGames = loadedGames;
@@ -577,28 +622,34 @@ async function loadArchivesForUser(username) {
     updateLoadMoreButton();
     buildTimeline(sessionGames, username);
   } catch (err) {
+    if (generation !== sessionGeneration) return;
     const msg = err instanceof Error ? err.message : String(err);
-    el("status").textContent = "Error: " + msg;
+    setStatusMessage(el("status"), "Error: " + msg, true);
+  } finally {
+    if (generation === sessionGeneration && loadBtn) {
+      loadBtn.disabled = false;
+    }
   }
 }
 
 async function loadAdditionalMonth() {
   if (!sessionArchives || sessionArchivesLoaded >= sessionArchives.length) return;
+  const generation = sessionGeneration;
   const btn = el("loadMoreBtn");
   btn.disabled = true;
   btn.textContent = "Loading...";
-  el("status").textContent = "Loading previous archive...";
+  setStatusMessage(el("status"), "Loading previous archive...", false);
+
   try {
-    // Archives are ordered oldest -> newest; the next one to load is the one
-    // just before the oldest archive already loaded.
     const nextIndex = sessionArchives.length - 1 - sessionArchivesLoaded;
     const archiveUrl = sessionArchives[nextIndex];
-    const res = await fetch(archiveUrl);
-    if (!res.ok) throw new Error("Could not fetch archive: " + res.status);
+    const res = await archiveFetch(archiveUrl);
+    if (generation !== sessionGeneration) return;
+    if (!res.ok) throw new Error(formatChessApiError(res.status, null, "archive"));
     const monthData = await res.json();
+    if (generation !== sessionGeneration) return;
     const monthGames = monthData && Array.isArray(monthData.games) ? monthData.games : [];
 
-    // Merge newly loaded games into the current session; buildTimeline sorts by end time.
     sessionGames = sessionGames.concat(monthGames);
     sessionArchivesLoaded++;
 
@@ -606,35 +657,53 @@ async function loadAdditionalMonth() {
     updateLoadMoreButton();
     buildTimeline(sessionGames, sessionUsername);
   } catch (err) {
+    if (generation !== sessionGeneration) return;
     const msg = err instanceof Error ? err.message : String(err);
-    el("status").textContent = "Error: " + msg;
+    setStatusMessage(el("status"), "Error: " + msg, true);
     updateLoadMoreButton();
   }
 }
 
-// ── Event wiring ─────────────────────────────────────────────────────────
-el("loadGamesBtn").addEventListener("click", () => {
-  const username = el("username").value.trim();
-  if (!username) { alert("Enter a chess.com username"); return; }
-  updateUsernameInUrl(username);
-  loadArchivesForUser(username);
-});
+function initDailyTimelinePage() {
+  if (typeof document === "undefined" || !el("loadGamesBtn")) return;
 
-el("loadMoreBtn").addEventListener("click", () => {
-  loadAdditionalMonth();
-});
+  el("loadGamesBtn").addEventListener("click", () => {
+    const username = el("username").value.trim();
+    if (!username) {
+      setStatusMessage(el("status"), "Please enter a Chess.com username.", true);
+      el("username").focus();
+      return;
+    }
+    updateUsernameInUrl(username);
+    loadArchivesForUser(username);
+  });
 
-el("username").addEventListener("keydown", (e) => {
-  if (e.key === "Enter") el("loadGamesBtn").click();
-});
+  el("loadMoreBtn").addEventListener("click", () => {
+    loadAdditionalMonth();
+  });
 
-// On load, auto-populate from URL
-(function () {
+  el("username").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") el("loadGamesBtn").click();
+  });
+
   const usernameFromUrl = getUsernameFromUrl();
+  syncNavLinks(usernameFromUrl);
   if (usernameFromUrl) {
     el("username").value = usernameFromUrl;
     loadArchivesForUser(usernameFromUrl);
   } else {
     el("username").focus();
   }
-})();
+}
+
+initDailyTimelinePage();
+
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = {
+    getDailyMoveProgressPoints,
+    packTimelineRows,
+    buildTimeline,
+    loadArchivesForUser,
+    loadAdditionalMonth,
+  };
+}

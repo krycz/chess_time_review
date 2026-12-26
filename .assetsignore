@@ -1,0 +1,11 @@
+.git
+.github
+.gitignore
+.assetsignore
+node_modules
+package.json
+package-lock.json
+eslint.config.*
+*.test.js
+README.md
+wrangler.jsonc

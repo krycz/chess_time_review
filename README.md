@@ -1,23 +1,39 @@
 # Chess Time Review
 
-A browser-based Chess.com move-time visualizer. Enter a Chess.com username to load
-recent games and step through each move while seeing how much time was spent on it,
-alongside a replay of the board position.
+A browser-based Chess.com timing and activity visualizer. Enter any Chess.com username to explore per-move clock usage, multi-month daily game timelines, and time-of-day playing habits.
 
-## Features
+## Views & Features
 
-- Loads a player's recent games directly from the Chess.com public API.
-- Parses PGN move times and computes per-move durations from clock data.
-- Displays a move list with duration bars, colored by which side (you vs. opponent) made the move.
-- Renders the board position for the selected move, including the move arrow and captured pieces.
-- Keyboard and button navigation (previous/next) to step through moves.
-- Remembers the loaded username in the URL query string (`?user=<username>`) for easy sharing/reloading.
+The app provides three linked views that share the loaded username (`?user=<username>`) in the URL:
+
+1. **Move-Time Visualizer (`index.html`)**
+   - Loads recent games from the Chess.com public API with incremental "Load older games" pagination and `sessionStorage` caching for past monthly archives.
+   - Filter games by time class (`Bullet`, `Blitz`, `Rapid`, `Daily`) and optionally hide bot/coach games.
+   - Precomputes board states via [chess.js](https://github.com/jhlywa/chess.js) (loaded with Subresource Integrity) for instant move stepping, including the final end-of-game / checkmate position, board flipping, and pre-move vs. post-move display modes.
+   - Displays orientation-aligned player bars with ratings, captured pieces (accounting for pawn promotions and custom starting FENs), material advantage, and remaining clocks.
+   - Summarizes per-game timing statistics: total time used, average time per move, clickable longest think, and time-trouble move counts.
+   - Supports deep-linking to specific games via `?user=<username>&game=<gameId>`.
+
+2. **Daily Game Timeline (`daily_game_timeline.html`)**
+   - Renders a zoomable, pannable Gantt timeline of human Daily games colored by outcome (`Win`, `Loss`, `Draw`), packed into non-overlapping rows.
+   - Overlays a per-game SVG move-progress polyline showing how plies accumulated over elapsed time.
+   - Click any game bar to open its move-by-move review in `index.html` (or `Shift+click` to open on Chess.com).
+
+3. **Time of Day (`time_of_day.html`)**
+   - Plots a 24-hour local wall-clock timeline per calendar day (handling midnight crossings and daylight-saving transitions), distinguishing live game spans from reconstructed daily-game move timestamps.
+   - Keyboard-accessible markers with tooltips and one-click navigation into the Move-Time Visualizer.
+
+## Keyboard Shortcuts (`index.html`)
+
+- `←` / `→` — Previous / next move
+- `Home` / `End` — Jump to start / final position
+- `F` — Flip board orientation
 
 ## Getting Started
 
-This is a static, dependency-free web app — no build step is required.
+This is a static web app — no build step is required.
 
-1. Serve the project directory with any static file server, for example:
+1. Serve the project directory with any static file server:
    ```bash
    npx http-server .
    ```
@@ -25,27 +41,24 @@ This is a static, dependency-free web app — no build step is required.
    ```bash
    python3 -m http.server
    ```
-2. Open the served `index.html` in your browser.
+2. Open `http://localhost:8000/index.html` in your browser.
 3. Enter a Chess.com username and click **Load recent games**.
 
 ## Project Structure
 
-- `index.html` — page markup and script includes.
-- `app.js` — application logic: loading games, rendering the move list, and wiring up UI events.
-- `board.js` — chessboard rendering, piece drawing, and move arrows/highlights.
-- `utils.js` — PGN parsing, time control parsing, and move duration calculations.
-- `styles.css` — page and board styling.
+- `index.html`, `app.js`, `board.js` — Move-Time Visualizer markup, game/move controller, and chessboard renderer.
+- `daily_game_timeline.html`, `daily_game_timeline.js`, `daily_game_timeline.css` — Daily Game Gantt Timeline view.
+- `time_of_day.html`, `time_of_day.js`, `time_of_day.css` — Time-of-Day activity timeline view.
+- `utils.js` — Shared PGN/clock parsing, UTC timestamp extraction, duration & summary stat calculations, URL/deep-link helpers, and cached archive fetching.
+- `styles.css` — Shared navigation, layout, move list, player bar, and board styles.
+- `wrangler.jsonc`, `.assetsignore` — Cloudflare Workers Static Assets deployment configuration (excluding dev/test metadata from published assets).
 
-The app uses [chess.js](https://github.com/jhlywa/chess.js) (loaded via CDN) for move
-generation/validation and board state.
+## Linting & Testing
 
-## Testing
-
-Unit tests are written with [Jest](https://jestjs.io/) and cover `utils.js` and `app.js`.
-
-Install dependencies and run the test suite:
+Install development dependencies and run ESLint + Jest unit tests:
 
 ```bash
 npm install
+npm run lint
 npm test
 ```

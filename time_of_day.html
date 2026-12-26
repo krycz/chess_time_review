@@ -1,6 +1,15 @@
 <!doctype html>
 <html lang="en">
 <head>
+  <!-- Google tag (gtag.js) -->
+  <script async src="https://www.googletagmanager.com/gtag/js?id=G-C0NQHLVE3C"></script>
+  <script>
+    window.dataLayer = window.dataLayer || [];
+    function gtag(){dataLayer.push(arguments);}
+    gtag('js', new Date());
+    gtag('config', 'G-C0NQHLVE3C');
+  </script>
+
   <meta charset="utf-8" />
   <title>Chess.com Time of Day Timeline</title>
   <meta name="viewport" content="width=device-width,initial-scale=1" />
@@ -8,21 +17,28 @@
   <link rel="stylesheet" href="time_of_day.css" />
 </head>
 <body>
+  <nav class="site-nav" aria-label="Views">
+    <a href="index.html" data-nav-page="index.html" class="nav-link">Move Times</a>
+    <a href="daily_game_timeline.html" data-nav-page="daily_game_timeline.html" class="nav-link">Daily Timeline</a>
+    <a href="time_of_day.html" data-nav-page="time_of_day.html" class="nav-link active" aria-current="page">Time of Day</a>
+  </nav>
+
   <div class="title-row">
     <h1>Time of Day</h1>
     <div class="controls-input-group title-row-controls">
       <input id="username" type="text" aria-label="Chess.com username" placeholder="chess.com username" value="" />
-      <button id="loadGamesBtn"><span class="btn-full">Load recent games</span><span class="btn-short">Load</span></button>
+      <button id="loadGamesBtn" type="button"><span class="btn-full">Load recent games</span><span class="btn-short">Load</span></button>
     </div>
   </div>
   <div class="controls-stack">
-    <span id="status" class="small"></span>
-    <button id="loadMoreBtn" style="display:none">Load additional days</button>
+    <span id="status" class="small" role="status" aria-live="polite"></span>
+    <button id="loadMoreBtn" type="button" class="secondary-btn" style="display:none">Load additional days</button>
   </div>
 
   <div class="legend">
     <span class="legend-item"><span class="legend-swatch" style="background:#2b9cff"></span>Live/rapid/blitz game (start to end)</span>
     <span class="legend-item"><span class="legend-swatch" style="background:#e0a020"></span>Move in a daily game</span>
+    <span class="legend-hint small">Click any marker to review that game's move times.</span>
   </div>
 
   <div id="tod-empty" style="display:none">No games found in loaded archives.</div>

@@ -1,3 +1,5 @@
+// Time of Day Timeline (time_of_day.html)
+
 const MIN_ARCHIVES_TO_LOAD = 2;
 const MAX_ARCHIVES_TO_LOAD = 2;
 const DAY_SECONDS = 86400;
@@ -9,24 +11,31 @@ let sessionArchivesLoaded = 0;
 let sessionUsername = "";
 let sessionGeneration = 0;
 
-function getUsernameFromUrl() {
+function readUsernameFromUrl() {
+  if (typeof getUsernameFromUrl === "function") return getUsernameFromUrl();
   const params = new URLSearchParams(window.location.search);
   return params.get("user") || params.get("username") || "";
 }
 
-function updateUsernameInUrl(username) {
+function writeUsernameToUrl(username) {
+  if (typeof updateUsernameInUrl === "function") {
+    updateUsernameInUrl(username);
+    return;
+  }
   const params = new URLSearchParams(window.location.search);
   params.set("user", username);
   window.history.replaceState(null, "", `${window.location.pathname}?${params.toString()}${window.location.hash}`);
 }
 
 function getPlayerName(player) {
+  if (typeof getGamePlayerName === "function") return getGamePlayerName(player, "");
   if (!player) return "";
   return typeof player === "string" ? player : (player.username || "");
 }
 
 // PGN Date/StartTime and EndDate/EndTime tags are UTC.
 function pgnTimestamp(pgn, dateTag, timeTag) {
+  if (typeof parsePgnTimestamp === "function") return parsePgnTimestamp(pgn, dateTag, timeTag);
   const d = getPgnTag(pgn, dateTag);
   const t = getPgnTag(pgn, timeTag);
   if (!d || !t) return null;
@@ -35,21 +44,51 @@ function pgnTimestamp(pgn, dateTag, timeTag) {
 }
 
 function getGameStart(game) {
+  if (typeof getGameStartTime === "function") return getGameStartTime(game);
   if (game.start_time) return game.start_time;
   return pgnTimestamp(game.pgn || "", "Date", "StartTime");
 }
 
 function getGameEnd(game) {
+  if (typeof getGameEndTime === "function") return getGameEndTime(game);
   if (game.end_time) return game.end_time;
   return pgnTimestamp(game.pgn || "", "EndDate", "EndTime");
 }
+
+function setStatus(msg, isError) {
+  const statusEl = el("status");
+  if (typeof setStatusMessage === "function") {
+    setStatusMessage(statusEl, msg, isError);
+    return;
+  }
+  if (statusEl) statusEl.textContent = msg;
+}
+
+function placeTooltip(tip, x, y) {
+  if (typeof positionTooltip === "function") {
+    positionTooltip(tip, x, y, 12, 12);
+    return;
+  }
+  tip.style.display = "block";
+  tip.style.left = (x + 12) + "px";
+  tip.style.top = (y + 12) + "px";
+}
+
+function getArchiveFetcher() {
+  if (typeof createCachedArchiveFetch === "function") {
+    return createCachedArchiveFetch(fetch);
+  }
+  return fetch;
+}
+
+const cachedFetch = typeof fetch === "function" ? getArchiveFetcher() : null;
 
 // Timestamps (Unix seconds) of the user's moves in a daily game, reconstructed
 // by accumulating per-move durations from the game start (see computeDurations).
 function getMyDailyMoveTimes(game, username, start, end) {
   const pgn = game.pgn || "";
   if (!pgn || start == null) return [];
-  const myColor = getPlayerName(game.white).toLowerCase() === username.toLowerCase() ? "w" : "b";
+  const myColor = getPlayerName(game.white).toLowerCase() === (username || "").toLowerCase() ? "w" : "b";
   const { initial, increment } = parseTimeControl(getPgnTag(pgn, "TimeControl") || game.time_control || null);
   const moves = computeDurations(parseMovesWithClocks(pgn), initial, increment, { isDaily: true });
   const times = [];
@@ -73,11 +112,11 @@ function localTimeSeconds(ts) {
   return d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds();
 }
 
-// Returns Map<dayKey, {date, intervals: [{from, to, kind, label}]}> where from/to
+// Returns Map<dayKey, {date, intervals: [{from, to, kind, label, game}]}> where from/to
 // are local wall-clock seconds. Intervals crossing midnight or an offset change are split.
 function buildDayIntervals(games, username) {
   const days = new Map();
-  function add(startTs, endTs, kind, label, moveTs) {
+  function add(startTs, endTs, kind, label, moveTs, game) {
     let cur = startTs;
     while (cur < endTs) {
       const dayStart = startOfLocalDay(cur);
@@ -89,7 +128,8 @@ function buildDayIntervals(games, username) {
       while (probe < segEnd - 1) {
         const nextProbe = Math.min(probe + 3600, segEnd - 1);
         if (new Date(nextProbe * 1000).getTimezoneOffset() !== offset) {
-          let low = probe, high = nextProbe;
+          let low = probe;
+          let high = nextProbe;
           while (high - low > 1) {
             const mid = Math.floor((low + high) / 2);
             if (new Date(mid * 1000).getTimezoneOffset() === offset) low = mid;
@@ -100,10 +140,15 @@ function buildDayIntervals(games, username) {
         }
         probe = nextProbe;
       }
-      const key = dayStart.getFullYear() + "-" + String(dayStart.getMonth() + 1).padStart(2, "0") + "-" + String(dayStart.getDate()).padStart(2, "0");
+      const key =
+        dayStart.getFullYear() +
+        "-" +
+        String(dayStart.getMonth() + 1).padStart(2, "0") +
+        "-" +
+        String(dayStart.getDate()).padStart(2, "0");
       if (!days.has(key)) days.set(key, { date: dayStart, intervals: [] });
       const from = localTimeSeconds(cur);
-      days.get(key).intervals.push({ from, to: from + segEnd - cur, kind, label, ts: cur, moveTs });
+      days.get(key).intervals.push({ from, to: from + segEnd - cur, kind, label, ts: cur, moveTs, game });
       cur = segEnd;
     }
   }
@@ -113,12 +158,12 @@ function buildDayIntervals(games, username) {
     if (g.time_class === "daily") {
       const start = getGameStart(g);
       for (const t of getMyDailyMoveTimes(g, username, start, end)) {
-        add(t - MOVE_MARK_SECONDS / 2, t + MOVE_MARK_SECONDS / 2, "move", "Daily move", t);
+        add(t - MOVE_MARK_SECONDS / 2, t + MOVE_MARK_SECONDS / 2, "move", "Daily move", t, g);
       }
     } else {
       const start = getGameStart(g);
       if (start == null || end == null || start >= end) continue;
-      add(start, end, "game", g.time_class || "live");
+      add(start, end, "game", g.time_class || "live", null, g);
     }
   }
   return days;
@@ -162,7 +207,12 @@ function renderChart(games, username) {
     row.className = "tod-row";
     const label = document.createElement("div");
     label.className = "tod-label";
-    label.textContent = date.toLocaleDateString(undefined, { weekday: "short", year: "numeric", month: "short", day: "numeric" });
+    label.textContent = date.toLocaleDateString(undefined, {
+      weekday: "short",
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+    });
     const track = document.createElement("div");
     track.className = "tod-track";
     for (const iv of intervals) {
@@ -176,19 +226,37 @@ function renderChart(games, username) {
       b.tabIndex = 0;
       b.setAttribute("role", "img");
       b.setAttribute("aria-label", `${label.textContent}: ${text}`);
+
+      const reviewUrl = typeof buildGameReviewUrl === "function" && iv.game
+        ? buildGameReviewUrl(iv.game, username)
+        : null;
+      if (reviewUrl) {
+        b.addEventListener("click", () => {
+          if (typeof window !== "undefined" && window.location) {
+            window.location.href = reviewUrl;
+          }
+        });
+        b.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            if (typeof window !== "undefined" && window.location) {
+              window.location.href = reviewUrl;
+            }
+          }
+        });
+      }
+
       b.addEventListener("focus", () => {
         const rect = b.getBoundingClientRect();
         tip.textContent = text;
-        tip.style.display = "block";
-        tip.style.left = (rect.left + 12) + "px";
-        tip.style.top = (rect.bottom + 12) + "px";
+        placeTooltip(tip, rect.left, rect.bottom);
       });
-      b.addEventListener("blur", () => { tip.style.display = "none"; });
+      b.addEventListener("blur", () => {
+        tip.style.display = "none";
+      });
       b.addEventListener("mousemove", (e) => {
         tip.textContent = text;
-        tip.style.display = "block";
-        tip.style.left = (e.clientX + 12) + "px";
-        tip.style.top = (e.clientY + 12) + "px";
+        placeTooltip(tip, e.clientX, e.clientY);
       });
       b.addEventListener("mouseleave", () => {
         if (document.activeElement !== b) tip.style.display = "none";
@@ -209,12 +277,15 @@ function updateLoadMoreButton() {
 }
 
 function updateStatusText() {
-  el("status").textContent = `Loaded ${sessionGames.length} games from ${sessionArchivesLoaded} monthly archive(s).`;
+  setStatus(`Loaded ${sessionGames.length} games from ${sessionArchivesLoaded} monthly archive(s).`, false);
 }
 
 async function loadArchivesForUser(username) {
   const generation = ++sessionGeneration;
-  el("status").textContent = "Loading archives...";
+  const loadBtn = el("loadGamesBtn");
+  if (loadBtn) loadBtn.disabled = true;
+
+  setStatus("Loading archives...", false);
   el("todChart").style.display = "none";
   el("tod-empty").style.display = "none";
   el("loadMoreBtn").style.display = "none";
@@ -222,20 +293,40 @@ async function loadArchivesForUser(username) {
   sessionGames = [];
   sessionArchivesLoaded = 0;
   sessionUsername = username;
+
   try {
     const res = await fetch(`https://api.chess.com/pub/player/${encodeURIComponent(username)}/games/archives`);
     if (generation !== sessionGeneration) return;
-    if (!res.ok) throw new Error("Could not fetch archives: " + res.status);
+    if (!res.ok) {
+      const errMsg = typeof formatChessApiError === "function"
+        ? formatChessApiError(res.status, username, "archives")
+        : "Could not fetch archives: " + res.status;
+      throw new Error(errMsg);
+    }
     const data = await res.json();
     if (generation !== sessionGeneration) return;
-    const archives = ensureCurrentMonthArchive(data.archives || [], username);
+
+    const rawArchives = data.archives || [];
+    const archives = ensureCurrentMonthArchive(rawArchives, username);
+    const hasSyntheticCurrentMonth = archives.length > rawArchives.length;
     if (!archives || archives.length === 0) throw new Error("No archives found for user.");
-    const { games, archivesLoaded } = await loadRecentGamesFromArchives(fetch, archives, {
+
+    const fetcher = cachedFetch || fetch;
+    const { games, archivesLoaded, droppedLatestArchive } = await loadRecentGamesFromArchives(fetcher, archives, {
       minGames: 0,
       minArchives: MIN_ARCHIVES_TO_LOAD,
       maxArchives: MAX_ARCHIVES_TO_LOAD,
+      hasSyntheticCurrentMonth,
     });
     if (generation !== sessionGeneration) return;
+
+    if (droppedLatestArchive) {
+      archives.pop();
+    }
+    if (archives.length === 0) {
+      throw new Error("No archives found for user.");
+    }
+
     sessionArchives = archives;
     sessionGames = games;
     sessionArchivesLoaded = archivesLoaded;
@@ -244,7 +335,11 @@ async function loadArchivesForUser(username) {
     renderChart(sessionGames, username);
   } catch (err) {
     if (generation !== sessionGeneration) return;
-    el("status").textContent = "Error: " + (err instanceof Error ? err.message : String(err));
+    setStatus("Error: " + (err instanceof Error ? err.message : String(err)), true);
+  } finally {
+    if (generation === sessionGeneration && loadBtn) {
+      loadBtn.disabled = false;
+    }
   }
 }
 
@@ -256,9 +351,15 @@ async function loadAdditionalDays() {
   btn.textContent = "Loading...";
   try {
     const url = sessionArchives[sessionArchives.length - 1 - sessionArchivesLoaded];
-    const res = await fetch(url);
+    const fetcher = cachedFetch || fetch;
+    const res = await fetcher(url);
     if (generation !== sessionGeneration) return;
-    if (!res.ok) throw new Error("Could not fetch archive: " + res.status);
+    if (!res.ok) {
+      const errMsg = typeof formatChessApiError === "function"
+        ? formatChessApiError(res.status, null, "archive")
+        : "Could not fetch archive: " + res.status;
+      throw new Error(errMsg);
+    }
     const data = await res.json();
     if (generation !== sessionGeneration) return;
     sessionGames = sessionGames.concat(data && Array.isArray(data.games) ? data.games : []);
@@ -268,22 +369,29 @@ async function loadAdditionalDays() {
     renderChart(sessionGames, sessionUsername);
   } catch (err) {
     if (generation !== sessionGeneration) return;
-    el("status").textContent = "Error: " + (err instanceof Error ? err.message : String(err));
+    setStatus("Error: " + (err instanceof Error ? err.message : String(err)), true);
     updateLoadMoreButton();
   }
 }
 
 el("loadGamesBtn").addEventListener("click", () => {
   const username = el("username").value.trim();
-  if (!username) { alert("Enter a chess.com username"); return; }
-  updateUsernameInUrl(username);
+  if (!username) {
+    setStatus("Please enter a Chess.com username.", true);
+    el("username").focus();
+    return;
+  }
+  writeUsernameToUrl(username);
   loadArchivesForUser(username);
 });
 el("loadMoreBtn").addEventListener("click", loadAdditionalDays);
-el("username").addEventListener("keydown", (e) => { if (e.key === "Enter") el("loadGamesBtn").click(); });
+el("username").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") el("loadGamesBtn").click();
+});
 
 (function () {
-  const u = getUsernameFromUrl();
+  const u = readUsernameFromUrl();
+  if (typeof syncNavLinks === "function") syncNavLinks(u);
   if (u) {
     el("username").value = u;
     loadArchivesForUser(u);

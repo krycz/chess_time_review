@@ -1,7 +1,12 @@
-// Board rendering and interaction logic
+// Board rendering, player info bars, and move arrow overlay logic
 
-const boardEl = document.getElementById("board");
-const svg = document.getElementById("svgOverlay");
+function getBoardEl() {
+  return typeof document !== "undefined" ? document.getElementById("board") : null;
+}
+
+function getSvgEl() {
+  return typeof document !== "undefined" ? document.getElementById("svgOverlay") : null;
+}
 
 // Map piece object from chess.js to unicode glyph
 function pieceToUnicode(piece) {
@@ -13,7 +18,7 @@ function pieceToUnicode(piece) {
     q: { w: "♕", b: "♛" },
     k: { w: "♔", b: "♚" },
   };
-  return map[piece.type] ? map[piece.type][piece.color] : "";
+  return piece && map[piece.type] ? map[piece.type][piece.color] : "";
 }
 
 function fileRankToSquare(file, rank) {
@@ -24,72 +29,39 @@ function fileRankToSquare(file, rank) {
 // Current board orientation: "w" means white at bottom (default), "b" means black at bottom.
 let boardOrientation = "w";
 
+function getBoardOrientation() {
+  return boardOrientation;
+}
+
+function setBoardOrientation(orientation) {
+  if (orientation === "w" || orientation === "b") {
+    boardOrientation = orientation;
+  }
+  return boardOrientation;
+}
+
 // Convert an algebraic square (e.g. "e4") into 0-100 percentage coordinates
-// on an 8x8 grid, independent of DOM layout measurements. This keeps the
-// arrow overlay perfectly aligned with the board regardless of borders,
-// rounding, or responsive resizing.
-function squareToPercentCoords(square) {
+// on an 8x8 grid, independent of DOM layout measurements.
+function squareToPercentCoords(square, orientationOverride) {
   if (!square || square.length < 2) return null;
   const file = square.charCodeAt(0) - 97; // 0 (a) .. 7 (h)
-  const rank = parseInt(square[1], 10); // 1..8
+  const rank = parseInt(square.slice(1), 10); // 1..8
   if (isNaN(file) || isNaN(rank) || file < 0 || file > 7 || rank < 1 || rank > 8) return null;
-  // When orientation is "b" (black at bottom), flip both axes.
-  const col = boardOrientation === "b" ? 7 - file : file;
-  const row = boardOrientation === "b" ? rank - 1 : 8 - rank;
+  const orient = orientationOverride === "w" || orientationOverride === "b"
+    ? orientationOverride
+    : boardOrientation;
+  const col = orient === "b" ? 7 - file : file;
+  const row = orient === "b" ? rank - 1 : 8 - rank;
   return {
     x: (col + 0.5) * 12.5,
     y: (row + 0.5) * 12.5,
   };
 }
 
-// Kept for backwards compatibility / potential external use.
+// Kept for backwards compatibility.
 function squareCenter(square) {
   return squareToPercentCoords(square);
 }
-
-// Draw board position from a chess.js instance.
-// orientation: "w" = white at bottom (default), "b" = black at bottom.
-function drawBoard(chessInstance, orientation) {
-  if (orientation === "w" || orientation === "b") boardOrientation = orientation;
-  // chessInstance.board() returns 8x8 array with null or {type,color}
-  const board = chessInstance.board();
-  boardEl.innerHTML = "";
-  // Determine rank/file iteration order based on orientation.
-  const ranks = boardOrientation === "b"
-    ? [1, 2, 3, 4, 5, 6, 7, 8]
-    : [8, 7, 6, 5, 4, 3, 2, 1];
-  const files = boardOrientation === "b"
-    ? [8, 7, 6, 5, 4, 3, 2, 1]
-    : [1, 2, 3, 4, 5, 6, 7, 8];
-  // make table rows
-  for (const rank of ranks) {
-    const tr = document.createElement("tr");
-    for (const file of files) {
-      const td = document.createElement("td");
-      const isLight = (file + rank) % 2 === 0;
-      td.className = isLight ? "light" : "dark";
-      const piece = board[8 - rank][file - 1];
-      if (piece) {
-        const span = document.createElement("span");
-        span.className = "piece " + (piece.color === "w" ? "piece-white" : "piece-black");
-        span.textContent = pieceToUnicode(piece);
-        td.appendChild(span);
-      }
-      td.dataset.square = fileRankToSquare(file, rank);
-      tr.appendChild(td);
-    }
-    boardEl.appendChild(tr);
-  }
-  // Use a fixed percentage-based viewBox so the arrow overlay always lines
-  // up with the board grid, regardless of pixel measurements/rounding.
-  svg.setAttribute("viewBox", "0 0 100 100");
-  svg.setAttribute("preserveAspectRatio", "none");
-  svg.innerHTML = "";
-  renderCapturedPieces(chessInstance);
-}
-
-// Piece point values
-// (PIECE_VALUES and PIECE_ORDER are defined in utils.js)
 
 // Unicode glyphs for captured piece display, separated by color so captured
 // white and black pieces remain visually distinct across fonts/platforms.
@@ -110,55 +82,154 @@ const CAPTURED_GLYPHS = {
   },
 };
 
-// Render captured pieces below the board
-function renderCapturedPieces(chessInstance) {
-  const container = document.getElementById("capturedPieces");
-  if (!container) return;
-  container.innerHTML = "";
-
-  const { capturedByWhite, capturedByBlack, delta } = getCapturedPieces(chessInstance);
-
-  function buildRow(captured, color) {
-    const row = document.createElement("div");
-    row.className = "captured-row";
-    const pieces = document.createElement("span");
-    pieces.className = "captured-glyphs";
-    for (const pt of PIECE_ORDER) {
-      for (let i = 0; i < captured[pt]; i++) {
-        const span = document.createElement("span");
-        span.className = "cap-piece cap-piece-" + color;
-        span.textContent = CAPTURED_GLYPHS[color][pt];
-        pieces.appendChild(span);
-      }
+function buildCapturedInline(capturedCounts, capturedPieceColor, advantagePoints) {
+  const wrap = document.createElement("span");
+  wrap.className = "captured-inline";
+  const glyphs = document.createElement("span");
+  glyphs.className = "captured-glyphs";
+  const order = typeof PIECE_ORDER !== "undefined" ? PIECE_ORDER : ["p", "n", "b", "r", "q"];
+  for (const pt of order) {
+    const count = (capturedCounts && capturedCounts[pt]) || 0;
+    for (let i = 0; i < count; i++) {
+      const span = document.createElement("span");
+      span.className = "cap-piece cap-piece-" + capturedPieceColor;
+      span.textContent = CAPTURED_GLYPHS[capturedPieceColor][pt];
+      glyphs.appendChild(span);
     }
-    row.appendChild(pieces);
-    return row;
   }
-
-  // White row: pieces taken by black (black captures white pieces, shown as white glyphs)
-  const whiteRow = buildRow(capturedByBlack, "w");
-  // Black row: pieces taken by white (white captures black pieces, shown as black glyphs)
-  const blackRow = buildRow(capturedByWhite, "b");
-
-  // Attach delta to the side that's ahead
-  if (delta > 0) {
+  wrap.appendChild(glyphs);
+  if (advantagePoints > 0) {
     const d = document.createElement("span");
     d.className = "captured-delta";
-    d.textContent = "+" + delta;
-    blackRow.appendChild(d);
-  } else if (delta < 0) {
-    const d = document.createElement("span");
-    d.className = "captured-delta";
-    d.textContent = "+" + Math.abs(delta);
-    whiteRow.appendChild(d);
+    d.textContent = "+" + advantagePoints;
+    wrap.appendChild(d);
   }
-
-  container.appendChild(whiteRow);
-  container.appendChild(blackRow);
+  return wrap;
 }
 
-// Highlight the from/to squares of the last move
+// Render orientation-aware top (opponent) and bottom (player) bars with names, ratings,
+// captured pieces, material delta, and remaining clock.
+function renderPlayerBars(chessInstance, opts) {
+  if (typeof document === "undefined") return;
+  const topBar = document.getElementById("topPlayerBar");
+  const bottomBar = document.getElementById("bottomPlayerBar");
+  if (!topBar && !bottomBar) return;
+
+  const options = opts || {};
+  const playerInfo = options.playerInfo || {};
+  const capturedFn = typeof getCapturedPieces === "function"
+    ? getCapturedPieces
+    : require("./utils.js").getCapturedPieces;
+  const fmtFn = typeof fmtSeconds === "function"
+    ? fmtSeconds
+    : require("./utils.js").fmtSeconds;
+
+  const { capturedByWhite, capturedByBlack, delta } = capturedFn(
+    chessInstance,
+    options.initialBoard
+  );
+
+  function populateBar(barEl, sideColor) {
+    if (!barEl) return;
+    barEl.innerHTML = "";
+    const info = playerInfo[sideColor] || {};
+    const main = document.createElement("div");
+    main.className = "player-bar-main";
+
+    const pieceIcon = document.createElement("span");
+    pieceIcon.textContent = sideColor === "w" ? "♔" : "♚";
+    main.appendChild(pieceIcon);
+
+    const nameSpan = document.createElement("span");
+    nameSpan.className = "player-name";
+    nameSpan.textContent = info.name || (sideColor === "w" ? "White" : "Black");
+    main.appendChild(nameSpan);
+
+    if (Number.isFinite(info.rating)) {
+      const ratingSpan = document.createElement("span");
+      ratingSpan.className = "player-rating";
+      ratingSpan.textContent = `(${info.rating})`;
+      main.appendChild(ratingSpan);
+    }
+
+    // White captures black pieces ("b" glyphs) and has advantage when delta > 0.
+    // Black captures white pieces ("w" glyphs) and has advantage when delta < 0.
+    const takenCounts = sideColor === "w" ? capturedByWhite : capturedByBlack;
+    const takenColor = sideColor === "w" ? "b" : "w";
+    const adv = sideColor === "w" ? (delta > 0 ? delta : 0) : (delta < 0 ? Math.abs(delta) : 0);
+    main.appendChild(buildCapturedInline(takenCounts, takenColor, adv));
+
+    barEl.appendChild(main);
+
+    if (Number.isFinite(info.clockSec) && !info.hideClock) {
+      const clk = document.createElement("span");
+      clk.className = "player-clock";
+      if (Number.isFinite(info.lowClockThreshold) && info.clockSec <= info.lowClockThreshold) {
+        clk.classList.add("player-clock-low");
+      }
+      clk.textContent = fmtFn(info.clockSec);
+      clk.title = "Remaining clock";
+      barEl.appendChild(clk);
+    }
+  }
+
+  const topColor = boardOrientation === "b" ? "w" : "b";
+  const bottomColor = boardOrientation === "b" ? "b" : "w";
+  populateBar(topBar, topColor);
+  populateBar(bottomBar, bottomColor);
+}
+
+// Draw board position from a chess.js instance (or 8x8 board array).
+// orientation: "w" = white at bottom (default), "b" = black at bottom.
+function drawBoard(chessInstance, orientation, opts) {
+  if (orientation === "w" || orientation === "b") boardOrientation = orientation;
+  const boardEl = getBoardEl();
+  const svg = getSvgEl();
+  if (!boardEl) return;
+
+  const board = typeof chessInstance.board === "function"
+    ? chessInstance.board()
+    : chessInstance;
+  boardEl.innerHTML = "";
+
+  const ranks = boardOrientation === "b"
+    ? [1, 2, 3, 4, 5, 6, 7, 8]
+    : [8, 7, 6, 5, 4, 3, 2, 1];
+  const files = boardOrientation === "b"
+    ? [8, 7, 6, 5, 4, 3, 2, 1]
+    : [1, 2, 3, 4, 5, 6, 7, 8];
+
+  for (const rank of ranks) {
+    const tr = document.createElement("tr");
+    for (const file of files) {
+      const td = document.createElement("td");
+      const isLight = (file + rank) % 2 === 0;
+      td.className = isLight ? "light" : "dark";
+      const piece = board[8 - rank][file - 1];
+      if (piece) {
+        const span = document.createElement("span");
+        span.className = "piece " + (piece.color === "w" ? "piece-white" : "piece-black");
+        span.textContent = pieceToUnicode(piece);
+        td.appendChild(span);
+      }
+      td.dataset.square = fileRankToSquare(file, rank);
+      tr.appendChild(td);
+    }
+    boardEl.appendChild(tr);
+  }
+
+  if (svg) {
+    svg.setAttribute("viewBox", "0 0 100 100");
+    svg.setAttribute("preserveAspectRatio", "none");
+    svg.innerHTML = "";
+  }
+  renderPlayerBars(board, opts);
+}
+
+// Highlight the from/to squares of a move
 function highlightSquares(fromSquare, toSquare) {
+  const boardEl = getBoardEl();
+  if (!boardEl) return;
   boardEl.querySelectorAll("td.highlight-from, td.highlight-to").forEach((td) => {
     td.classList.remove("highlight-from", "highlight-to");
   });
@@ -174,20 +245,19 @@ function highlightSquares(fromSquare, toSquare) {
 
 // Draw arrow from fromSquare to toSquare (in board coordinates)
 function drawArrow(fromSquare, toSquare) {
-  svg.innerHTML = "";
+  const svg = getSvgEl();
+  if (svg) svg.innerHTML = "";
   const c1 = squareToPercentCoords(fromSquare);
   const c2 = squareToPercentCoords(toSquare);
   highlightSquares(fromSquare, toSquare);
-  if (!c1 || !c2) return;
+  if (!svg || !c1 || !c2) return;
 
-  // Shorten the line slightly at both ends so the arrowhead doesn't overlap
-  // the piece glyphs and the tail doesn't start exactly on the source square.
   const dx = c2.x - c1.x;
   const dy = c2.y - c1.y;
   const dist = Math.sqrt(dx * dx + dy * dy) || 1;
   const ux = dx / dist;
   const uy = dy / dist;
-  const startPad = 3; // percentage units
+  const startPad = 3;
   const endPad = 4.2;
   const startX = c1.x + ux * startPad;
   const startY = c1.y + uy * startPad;
@@ -214,7 +284,6 @@ function drawArrow(fromSquare, toSquare) {
   line.setAttribute("opacity", "0.9");
   svg.appendChild(line);
 
-  // Emphasize the source square with a soft circle
   const circ = document.createElementNS(ns, "circle");
   circ.setAttribute("cx", c1.x);
   circ.setAttribute("cy", c1.y);
@@ -222,4 +291,19 @@ function drawArrow(fromSquare, toSquare) {
   circ.setAttribute("fill", "rgba(255,140,0,0.25)");
   circ.setAttribute("stroke", "none");
   svg.appendChild(circ);
+}
+
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = {
+    pieceToUnicode,
+    fileRankToSquare,
+    getBoardOrientation,
+    setBoardOrientation,
+    squareToPercentCoords,
+    squareCenter,
+    renderPlayerBars,
+    drawBoard,
+    highlightSquares,
+    drawArrow,
+  };
 }
