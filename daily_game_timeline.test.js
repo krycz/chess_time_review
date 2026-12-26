@@ -365,4 +365,188 @@ describe("daily_game_timeline async session race protection", () => {
     expect(finalState.sessionGames).toEqual([{ id: "new-game", time_class: "daily" }]);
     expect(finalState.sessionArchivesLoaded).toBe(1);
   });
+
+  test("includes ongoing daily games in progress curves, row packing, direct Chess.com links, and tooltips", () => {
+    const ongoingGame = utils.normalizeOngoingDailyGame({
+      url: "https://www.chess.com/game/daily/888",
+      white: "https://api.chess.com/pub/player/kr_cz",
+      black: "https://api.chess.com/pub/player/rival",
+      start_time: 100000,
+      last_activity: 103600,
+      move_by: 362800,
+      turn: "white",
+      time_control: "1/259200",
+      time_class: "daily",
+      pgn: `[White "kr_cz"]
+[Black "rival"]
+[TimeControl "1/259200"]
+[Result "*"]
+
+1. e4 {[%clk 71:45:00]} 1... e5 {[%clk 71:15:00]} *`,
+    });
+
+    // Progress curve spans [start, last_activity] (3600s) out of [start, now] (7200s) -> activeFrac = 0.5, plus flat tail to [1, 1]
+    const pts = getDailyMoveProgressPoints(ongoingGame, { start: 100000, end: 107200 });
+    expect(pts).toEqual([
+      [0, 0],
+      [0.125, 0.5],
+      [0.5, 1],
+      [1, 1],
+    ]);
+
+    const { withTimes, packedRows } = packTimelineRows([ongoingGame], "kr_cz", { nowSec: 107200 });
+    expect(withTimes).toHaveLength(1);
+    expect(packedRows[0][0]).toMatchObject({
+      outcome: "ongoing",
+      isOngoing: true,
+      opponent: "rival",
+      start: 100000,
+      end: 107200,
+      reviewUrl: null,
+      gameUrl: "https://www.chess.com/game/daily/888",
+    });
+
+    // Verify rendered bar links directly to Chess.com and tooltip shows in-progress turn info
+    const source = fs.readFileSync(path.join(__dirname, "daily_game_timeline.js"), "utf8");
+    const elements = {};
+    class MockEl {
+      constructor(tag) {
+        this.tag = tag;
+        this.children = [];
+        this.style = {};
+        this.attributes = {};
+        this.listeners = {};
+        this.captureListeners = {};
+        this.className = "";
+        this.textContent = "";
+      }
+      set innerHTML(v) {
+        if (!v) this.children = [];
+      }
+      appendChild(c) {
+        if (c && c.isFragment) this.children.push(...c.children);
+        else this.children.push(c);
+      }
+      setAttribute(k, v) {
+        this.attributes[k] = v;
+      }
+      addEventListener(name, fn, capture) {
+        if (capture === true) this.captureListeners[name] = fn;
+        else this.listeners[name] = fn;
+      }
+      getBoundingClientRect() {
+        return { left: 0, top: 10, right: 200, width: 1000, height: 30 };
+      }
+      focus() {}
+    }
+    const el = (id) => (elements[id] ||= new MockEl("div"));
+    const context = vm.createContext({
+      ...utils,
+      el,
+      document: {
+        createElement: (tag) => new MockEl(tag),
+        createElementNS: (_ns, tag) => new MockEl(tag),
+        createDocumentFragment: () => ({
+          isFragment: true,
+          children: [],
+          appendChild(c) {
+            this.children.push(c);
+          },
+        }),
+        querySelectorAll: () => [],
+        getElementById: el,
+        activeElement: null,
+      },
+      window: {
+        location: { search: "" },
+        innerWidth: 1000,
+        innerHeight: 800,
+        addEventListener: jest.fn(),
+        removeEventListener: jest.fn(),
+      },
+      fetch: jest.fn(),
+      createCachedArchiveFetch: (fn) => fn,
+      URLSearchParams,
+    });
+    vm.runInContext(source, context);
+    context.buildTimeline([ongoingGame], "kr_cz");
+
+    const viewport = elements.timelineChart.children[1];
+    const bar = viewport.children[1].children[1].children[0].children[0];
+    expect(bar.className).toBe("game-bar game-bar-ongoing");
+    expect(bar.href).toBe("https://www.chess.com/game/daily/888");
+    expect(bar.target).toBe("_blank");
+    expect(bar.rel).toBe("noopener noreferrer");
+    expect(bar.attributes["aria-label"]).toContain("vs rival (ongoing)");
+
+    bar.listeners.mouseenter({ clientX: 50, clientY: 50 });
+    expect(elements.gameTooltip.textContent).toContain("In progress ⏳");
+    expect(elements.gameTooltip.textContent).toContain("Turn: Your move");
+    expect(elements.gameTooltip.textContent).toContain("Click: open on Chess.com");
+  });
+
+  test("loadArchivesForUser fetches ongoing daily games, deduplicates against archives, and supports ongoing-only accounts", async () => {
+    const source = fs.readFileSync(path.join(__dirname, "daily_game_timeline.js"), "utf8");
+    const elements = {};
+    const el = (id) =>
+      (elements[id] ||= {
+        style: {},
+        textContent: "",
+        innerHTML: "",
+        value: "",
+        disabled: false,
+        classList: { toggle: jest.fn() },
+        addEventListener: jest.fn(),
+        focus: jest.fn(),
+      });
+
+    const fetchMock = jest.fn(async (url) => {
+      if (url.endsWith("/games/archives")) {
+        return { ok: true, status: 200, json: async () => ({ archives: [] }) };
+      }
+      if (url.endsWith("/games")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            games: [
+              {
+                url: "https://www.chess.com/game/daily/555",
+                white: "https://api.chess.com/pub/player/onlyongoing",
+                black: "https://api.chess.com/pub/player/opp",
+                start_time: 1000,
+                last_activity: 2000,
+              },
+            ],
+          }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    });
+
+    const context = vm.createContext({
+      ...utils,
+      el,
+      fetch: fetchMock,
+      createCachedArchiveFetch: (fn) => fn,
+      ensureCurrentMonthArchive: (a) => a,
+      loadRecentGamesFromArchives: jest.fn(),
+      window: { location: { search: "" } },
+      URLSearchParams,
+    });
+    vm.runInContext(source, context);
+    context.buildTimeline = jest.fn();
+
+    await context.loadArchivesForUser("onlyongoing");
+
+    const finalState = JSON.parse(
+      vm.runInContext("JSON.stringify({ sessionGames, sessionArchivesLoaded })", context)
+    );
+    expect(finalState.sessionArchivesLoaded).toBe(0);
+    expect(finalState.sessionGames).toHaveLength(1);
+    expect(finalState.sessionGames[0].is_ongoing).toBe(true);
+    expect(elements.status.textContent).toBe("Loaded 1 ongoing daily game.");
+    expect(context.buildTimeline).toHaveBeenCalledTimes(1);
+  });
 });
+

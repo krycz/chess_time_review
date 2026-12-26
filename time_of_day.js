@@ -27,7 +27,13 @@ function getMyDailyMoveTimes(game, username, start, end) {
   if (!myColor) return [];
 
   const { initial, increment } = parseTimeControl(getPgnTag(pgn, "TimeControl") || game.time_control || null);
-  const moves = computeDurations(parseMovesWithClocks(pgn), initial, increment, { isDaily: true });
+  const ongoing = isOngoingGame(game);
+  const moves = computeDurations(
+    parseMovesWithClocks(pgn),
+    initial,
+    increment,
+    ongoing ? { isOngoingDaily: true } : { isDaily: true }
+  );
   const times = [];
   let t = start;
   for (const m of moves) {
@@ -91,11 +97,14 @@ function buildDayIntervals(games, username) {
   }
   for (const g of games) {
     if (isBotGame(g)) continue;
-    const end = getGameEndTime(g);
+    const ongoing = isOngoingGame(g);
+    const end = ongoing
+      ? (Number.isFinite(g.last_activity) ? g.last_activity : null)
+      : getGameEndTime(g);
     if (g.time_class === "daily") {
       const start = getGameStartTime(g);
       for (const t of getMyDailyMoveTimes(g, username, start, end)) {
-        add(t - MOVE_MARK_SECONDS / 2, t + MOVE_MARK_SECONDS / 2, "move", "Daily move", t, g);
+        add(t - MOVE_MARK_SECONDS / 2, t + MOVE_MARK_SECONDS / 2, "move", ongoing ? "Ongoing daily move" : "Daily move", t, g);
       }
     } else {
       const start = getGameStartTime(g);
@@ -115,13 +124,14 @@ function fmtTod(secs, isEnd) {
 }
 
 function buildMarkerDescription(iv, username) {
+  const ongoing = Boolean(iv.game && isOngoingGame(iv.game));
   const base = iv.kind === "move"
     ? `Daily move ~${fmtTod(localTimeSeconds(iv.moveTs), false)}`
     : `${iv.label}: ${fmtTod(iv.from, false)}–${fmtTod(iv.to, true)}`;
   if (!iv.game) return base;
   const perspective = getGamePerspective(iv.game, username);
   if (!perspective.myColor) return base;
-  const outcome = getOutcomeClass(iv.game, username);
+  const outcome = ongoing ? "ongoing" : getOutcomeClass(iv.game, username);
   const outcomeText = outcome !== "unknown" ? `, ${outcome}` : "";
   return `${base} (vs ${perspective.opponent}${outcomeText})`;
 }
@@ -173,9 +183,14 @@ function renderChart(games, username) {
     const track = document.createElement("div");
     track.className = "tod-track";
     for (const iv of intervals) {
-      const reviewUrl = iv.game ? buildGameReviewUrl(iv.game, username) : null;
-      const b = document.createElement(reviewUrl ? "a" : "div");
-      b.className = iv.kind === "move" ? "tod-move" : "tod-block";
+      const ongoing = Boolean(iv.game && isOngoingGame(iv.game));
+      const reviewUrl = !ongoing && iv.game ? buildGameReviewUrl(iv.game, username) : null;
+      const externalUrl = ongoing && iv.game ? getGameUrl(iv.game) : null;
+      const linkUrl = reviewUrl || externalUrl;
+      const b = document.createElement(linkUrl ? "a" : "div");
+      b.className = iv.kind === "move"
+        ? (ongoing ? "tod-move tod-move-ongoing" : "tod-move")
+        : "tod-block";
       b.style.left = (iv.from / DAY_SECONDS * 100) + "%";
       b.style.width = ((iv.to - iv.from) / DAY_SECONDS * 100) + "%";
 
@@ -183,13 +198,22 @@ function renderChart(games, username) {
       if (reviewUrl) {
         b.href = reviewUrl;
         b.setAttribute("aria-label", `${label.textContent}: ${text} — review move times`);
+      } else if (externalUrl) {
+        b.href = externalUrl;
+        b.target = "_blank";
+        b.rel = "noopener noreferrer";
+        b.setAttribute("aria-label", `${label.textContent}: ${text} — open on Chess.com`);
       } else {
         b.tabIndex = 0;
         b.setAttribute("role", "img");
         b.setAttribute("aria-label", `${label.textContent}: ${text}`);
       }
 
-      const tipText = reviewUrl ? `${text}\nClick to review move times` : text;
+      const tipText = reviewUrl
+        ? `${text}\nClick to review move times`
+        : externalUrl
+          ? `${text}\nClick to open on Chess.com`
+          : text;
 
       b.addEventListener("focus", () => {
         const rect = b.getBoundingClientRect();
@@ -223,6 +247,24 @@ function updateLoadMoreButton() {
 
 function updateStatusText() {
   const archiveWord = sessionArchivesLoaded === 1 ? "monthly archive" : "monthly archives";
+  const ongoingCount = sessionGames.filter((g) => isOngoingGame(g)).length;
+  if (ongoingCount > 0) {
+    if (sessionArchivesLoaded > 0) {
+      setStatusMessage(
+        el("status"),
+        `Loaded ${sessionGames.length} games (${ongoingCount} ongoing daily) from ${sessionArchivesLoaded} ${archiveWord}.`,
+        false
+      );
+    } else {
+      const gameWord = ongoingCount === 1 ? "game" : "games";
+      setStatusMessage(
+        el("status"),
+        `Loaded ${ongoingCount} ongoing daily ${gameWord}.`,
+        false
+      );
+    }
+    return;
+  }
   setStatusMessage(
     el("status"),
     `Loaded ${sessionGames.length} games from ${sessionArchivesLoaded} ${archiveWord}.`,
@@ -259,27 +301,48 @@ async function loadArchivesForUser(username) {
     const rawArchives = data.archives || [];
     const archives = ensureCurrentMonthArchive(rawArchives, cleanUser);
     const hasSyntheticCurrentMonth = archives.length > rawArchives.length;
-    if (!archives || archives.length === 0) throw new Error("No archives found for user.");
 
-    const { games, archivesLoaded, droppedLatestArchive, failedArchives, rateLimited } =
-      await loadRecentGamesFromArchives(archiveFetch, archives, {
+    let archiveGames = [];
+    let archivesLoaded = 0;
+    let droppedLatestArchive = false;
+    let failedArchives = [];
+    let rateLimited = false;
+
+    if (archives && archives.length > 0) {
+      const loaded = await loadRecentGamesFromArchives(archiveFetch, archives, {
         minGames: 0,
         minArchives: MIN_ARCHIVES_TO_LOAD,
         maxArchives: MAX_ARCHIVES_TO_LOAD,
         hasSyntheticCurrentMonth,
       });
-    if (generation !== sessionGeneration) return;
+      if (generation !== sessionGeneration) return;
+      archiveGames = loaded.games;
+      archivesLoaded = loaded.archivesLoaded;
+      droppedLatestArchive = loaded.droppedLatestArchive;
+      failedArchives = loaded.failedArchives;
+      rateLimited = loaded.rateLimited;
 
-    if (droppedLatestArchive) {
-      archives.pop();
+      if (droppedLatestArchive) {
+        archives.pop();
+      }
     }
-    if (rateLimited && games.length === 0) {
+
+    let ongoingGames = [];
+    if (!rateLimited) {
+      const ongoingRes = await loadOngoingDailyGames(fetch, cleanUser);
+      if (generation !== sessionGeneration) return;
+      ongoingGames = ongoingRes.games;
+    }
+
+    const mergedGames = mergeGamesWithOngoing(archiveGames, ongoingGames);
+
+    if (rateLimited && mergedGames.length === 0) {
       throw new Error(formatChessApiError(429, cleanUser, "archives"));
     }
-    if (archives.length === 0) {
+    if ((!archives || archives.length === 0) && mergedGames.length === 0) {
       throw new Error("No archives found for user.");
     }
-    if (failedArchives && failedArchives.length > 0 && games.length === 0 && archivesLoaded === failedArchives.length) {
+    if (failedArchives && failedArchives.length > 0 && mergedGames.length === 0 && archivesLoaded === failedArchives.length) {
       const firstStatus = failedArchives[0].status;
       throw new Error(
         firstStatus
@@ -288,8 +351,8 @@ async function loadArchivesForUser(username) {
       );
     }
 
-    sessionArchives = archives;
-    sessionGames = games;
+    sessionArchives = archives || [];
+    sessionGames = mergedGames;
     sessionArchivesLoaded = archivesLoaded;
     updateStatusText();
     updateLoadMoreButton();
@@ -317,7 +380,10 @@ async function loadAdditionalDays() {
     if (!res.ok) throw new Error(formatChessApiError(res.status, null, "archive"));
     const data = await res.json();
     if (generation !== sessionGeneration) return;
-    sessionGames = sessionGames.concat(data && Array.isArray(data.games) ? data.games : []);
+    const monthGames = data && Array.isArray(data.games) ? data.games : [];
+    const existingArchived = sessionGames.filter((g) => !isOngoingGame(g));
+    const existingOngoing = sessionGames.filter((g) => isOngoingGame(g));
+    sessionGames = mergeGamesWithOngoing(existingArchived.concat(monthGames), existingOngoing);
     sessionArchivesLoaded++;
     updateStatusText();
     updateLoadMoreButton();

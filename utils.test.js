@@ -1064,3 +1064,128 @@ describe("archive cache isolation, validation, grace window, and 429/status=0 ha
     global.window = origW;
   });
 });
+
+describe("ongoing daily game helpers", () => {
+  const {
+    getGamePlayerName,
+    isOngoingGame,
+    normalizeOngoingDailyGame,
+    loadOngoingDailyGames,
+    mergeGamesWithOngoing,
+  } = require("./utils.js");
+
+  test("getGamePlayerName extracts username from Chess.com profile API URLs", () => {
+    expect(getGamePlayerName("https://api.chess.com/pub/player/AntrolaChess")).toBe("AntrolaChess");
+    expect(getGamePlayerName("https://api.chess.com/pub/player/erik/")).toBe("erik");
+    expect(getGamePlayerName({ username: "Alice" })).toBe("Alice");
+    expect(getGamePlayerName("PlainUser")).toBe("PlainUser");
+  });
+
+  test("isOngoingGame identifies ongoing daily games without misclassifying finished or undated fixtures", () => {
+    expect(isOngoingGame({ is_ongoing: true })).toBe(true);
+    expect(isOngoingGame({ start_time: 1000, last_activity: 2000, turn: "white" })).toBe(true);
+    expect(isOngoingGame({ pgn: '[Result "*"]\n\n1. e4 *' })).toBe(true);
+    expect(isOngoingGame({ start_time: 1000, end_time: 2000, last_activity: 2000 })).toBe(false);
+    expect(isOngoingGame({ start_time: 1000, time_class: "daily", pgn: "moves" })).toBe(false);
+  });
+
+  test("normalizeOngoingDailyGame converts profile URL player strings using PGN tags and URL fallbacks", () => {
+    const raw = {
+      url: "https://www.chess.com/game/daily/1096983848",
+      white: "https://api.chess.com/pub/player/adityasixteen",
+      black: "https://api.chess.com/pub/player/erik",
+      start_time: 1797805716,
+      last_activity: 1798066887,
+      turn: "white",
+      time_control: "1/259200",
+      pgn: '[White "AdityaSixteen"]\n[Black "erik"]\n[WhiteElo "1627"]\n[BlackElo "1508"]\n[Result "*"]\n\n1. c4 {[%clk 72:00:00]} *',
+    };
+    const norm = normalizeOngoingDailyGame(raw);
+    expect(norm.is_ongoing).toBe(true);
+    expect(norm.time_class).toBe("daily");
+    expect(norm.white).toEqual({
+      username: "AdityaSixteen",
+      rating: 1627,
+      result: "",
+      "@id": "https://api.chess.com/pub/player/adityasixteen",
+    });
+    expect(norm.black).toEqual({
+      username: "erik",
+      rating: 1508,
+      result: "",
+      "@id": "https://api.chess.com/pub/player/erik",
+    });
+
+    // URL fallback when PGN lacks player tags
+    const noPgn = normalizeOngoingDailyGame({
+      white: "https://api.chess.com/pub/player/alice",
+      black: "https://api.chess.com/pub/player/bob",
+    });
+    expect(noPgn.white.username).toBe("alice");
+    expect(noPgn.black.username).toBe("bob");
+  });
+
+  test("computeDurations decodes ongoing daily remaining-clock annotations independently per move", () => {
+    const pgn = `[TimeControl "1/259200"]
+[Result "*"]
+
+1. c4 {[%clk 72:00:00]} 1... Nf6 {[%clk 71:59:57]} 2. g3 {[%clk 69:47:44]} 2... g6 3. Bg2 {[%clk 71:50:00]} *`;
+    const { initial, increment } = parseTimeControl("1/259200");
+    const moves = computeDurations(parseMovesWithClocks(pgn), initial, increment, { isOngoingDaily: true });
+    expect(moves.map((m) => m.duration)).toEqual([0, 3, 7936, null, 600]);
+  });
+
+  test("computeDurations clamps negative ongoing daily durations and returns null without initialTime", () => {
+    const parsed = parseMovesWithClocks("1. e4 {[%clk 73:00:00]} 1... e5 {[%clk 71:00:00]} *");
+    expect(computeDurations(parsed, 259200, 0, { isOngoingDaily: true }).map((m) => m.duration)).toEqual([0, 3600]);
+    expect(computeDurations(parsed, null, 0, { isOngoingDaily: true }).map((m) => m.duration)).toEqual([null, null]);
+  });
+
+  test("loadOngoingDailyGames fetches and normalizes games, and fails non-fatally", async () => {
+    const fetchMock = jest.fn(async (u) => {
+      expect(u).toBe("https://api.chess.com/pub/player/erik/games");
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          games: [
+            {
+              url: "https://www.chess.com/game/daily/42",
+              white: "https://api.chess.com/pub/player/erik",
+              black: "https://api.chess.com/pub/player/opp",
+              start_time: 1000,
+              last_activity: 2000,
+            },
+          ],
+        }),
+      };
+    });
+    const okRes = await loadOngoingDailyGames(fetchMock, "Erik");
+    expect(okRes.ok).toBe(true);
+    expect(okRes.games).toHaveLength(1);
+    expect(okRes.games[0].is_ongoing).toBe(true);
+    expect(okRes.games[0].white.username).toBe("erik");
+
+    const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {});
+    const errRes = await loadOngoingDailyGames(async () => {
+      throw new Error("offline");
+    }, "Erik");
+    warnSpy.mockRestore();
+    expect(errRes).toEqual({ games: [], ok: false, status: 0, rateLimited: false });
+  });
+
+  test("mergeGamesWithOngoing prefers archived copy when a game appears in both lists", () => {
+    const archived = [
+      { url: "https://www.chess.com/game/daily/100", end_time: 5000, white: { username: "a", result: "win" } },
+    ];
+    const ongoing = [
+      { url: "https://www.chess.com/game/daily/100", is_ongoing: true, last_activity: 4999 },
+      { url: "https://www.chess.com/game/daily/200", is_ongoing: true, last_activity: 6000 },
+    ];
+    const merged = mergeGamesWithOngoing(archived, ongoing);
+    expect(merged).toHaveLength(2);
+    expect(merged[0].end_time).toBe(5000);
+    expect(merged[1].url).toBe("https://www.chess.com/game/daily/200");
+  });
+});
+

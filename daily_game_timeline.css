@@ -176,6 +176,17 @@
 .game-bar-win  { background: #1e7e42; }
 .game-bar-loss { background: #c62828; }
 .game-bar-draw { background: #9c6500; }
+.game-bar-ongoing {
+  background: #6a3fa0;
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  border-right: 2px dashed rgba(255, 255, 255, 0.85);
+}
+
+.legend-swatch-ongoing {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
 
 /* tooltip */
 .game-tooltip {

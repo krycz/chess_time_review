@@ -172,4 +172,73 @@ describe("time of day loading sessions", () => {
     expect(elements.loadMoreBtn.style.display).toBe("none");
     expect(context.renderChart).toHaveBeenCalledTimes(1);
   });
+
+  test("loads and merges ongoing daily games alongside archives and supports ongoing-only accounts", async () => {
+    const { context, elements } = setup();
+    context.fetch.mockImplementation(async (url) => {
+      if (url.endsWith("/games/archives")) {
+        return response({ archives: ["https://api.chess.com/pub/player/alice/games/2026/12"] });
+      }
+      if (url.endsWith("/games")) {
+        return response({
+          games: [
+            {
+              url: "https://www.chess.com/game/daily/1",
+              white: "https://api.chess.com/pub/player/alice",
+              black: "https://api.chess.com/pub/player/bob",
+              start_time: 1000,
+              last_activity: 2000,
+            },
+            {
+              url: "https://www.chess.com/game/daily/2",
+              white: "https://api.chess.com/pub/player/alice",
+              black: "https://api.chess.com/pub/player/carol",
+              start_time: 1500,
+              last_activity: 2500,
+            },
+          ],
+        });
+      }
+      return response({});
+    });
+    context.loadRecentGamesFromArchives.mockResolvedValue({
+      games: [{ url: "https://www.chess.com/game/daily/1", end_time: 2100, time_class: "daily" }],
+      archivesLoaded: 1,
+      failedArchives: [],
+      rateLimited: false,
+    });
+
+    await context.loadArchivesForUser("alice");
+
+    const cur = state(context);
+    expect(cur.sessionGames).toHaveLength(2);
+    expect(cur.sessionGames[0].end_time).toBe(2100);
+    expect(cur.sessionGames[1].is_ongoing).toBe(true);
+    expect(elements.status.textContent).toBe("Loaded 2 games (1 ongoing daily) from 1 monthly archive.");
+
+    // Account with empty archives still loads ongoing daily games
+    context.fetch.mockImplementation(async (url) => {
+      if (url.endsWith("/games/archives")) return response({ archives: [] });
+      if (url.endsWith("/games")) {
+        return response({
+          games: [
+            {
+              url: "https://www.chess.com/game/daily/50",
+              white: "https://api.chess.com/pub/player/newbie",
+              black: "https://api.chess.com/pub/player/opp",
+              start_time: 1000,
+              last_activity: 2000,
+            },
+          ],
+        });
+      }
+      return response({});
+    });
+
+    await context.loadArchivesForUser("newbie");
+    expect(state(context).sessionGames).toHaveLength(1);
+    expect(state(context).sessionGames[0].is_ongoing).toBe(true);
+    expect(elements.status.textContent).toBe("Loaded 1 ongoing daily game.");
+  });
 });
+

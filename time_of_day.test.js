@@ -186,3 +186,79 @@ test("timeline uses local wall time across daylight-saving transitions and midni
     expect(marker.label).toContain("Daily move ~03:00");
   }
 });
+
+test("ongoing daily games decode remaining clocks, render with ongoing style, and link directly to Chess.com", () => {
+  const elements = {};
+  class Element {
+    constructor(tagName) {
+      this.tagName = (tagName || "div").toLowerCase();
+      this.children = [];
+      this.style = {};
+      this.attributes = {};
+      this.listeners = {};
+      this.classList = { add: () => {}, toggle: () => {} };
+    }
+    set innerHTML(value) {
+      this.children = value ? [new Element("div"), new Element("div")] : [];
+    }
+    get lastChild() {
+      return this.children[this.children.length - 1];
+    }
+    appendChild(child) {
+      this.children.push(child);
+    }
+    setAttribute(name, value) {
+      this.attributes[name] = value;
+    }
+    addEventListener(name, callback) {
+      this.listeners[name] = callback;
+    }
+    getBoundingClientRect() {
+      return { left: 100, bottom: 200, width: 80, height: 24 };
+    }
+    focus() {}
+  }
+  const el = (id) => elements[id] || (elements[id] = new Element("div"));
+  const context = {
+    ...utils,
+    document: { createElement: (tag) => new Element(tag), querySelectorAll: () => [], activeElement: null },
+    el,
+    fetch: () => Promise.resolve({ ok: true, status: 200, json: async () => ({}) }),
+    URLSearchParams,
+    window: { location: { search: "" }, innerWidth: 1000, innerHeight: 800 },
+  };
+  vm.runInNewContext(source, context);
+
+  const start = new Date(2026, 0, 15, 10, 0, 0).getTime() / 1000;
+  // White (Alice) moves at 10:00 (0s spent), Black (Bob) at 11:00 (3600s spent),
+  // White (Alice) at 11:30 (1800s spent) -> last_activity = 11:30
+  const ongoingGame = utils.normalizeOngoingDailyGame({
+    url: "https://www.chess.com/game/daily/999",
+    white: "https://api.chess.com/pub/player/alice",
+    black: "https://api.chess.com/pub/player/bob",
+    start_time: start,
+    last_activity: start + 5400,
+    turn: "black",
+    time_control: "1/259200",
+    time_class: "daily",
+    pgn: `[White "Alice"]
+[Black "Bob"]
+[TimeControl "1/259200"]
+[Result "*"]
+
+1. e4 {[%clk 72:00:00]} 1... e5 {[%clk 71:00:00]} 2. Nf3 {[%clk 71:30:00]} *`,
+  });
+
+  context.renderChart([ongoingGame], "Alice");
+
+  const markers = el("todChart").children[1].children[1].children;
+  expect(markers).toHaveLength(2);
+  expect(markers[0].tagName).toBe("a");
+  expect(markers[0].className).toBe("tod-move tod-move-ongoing");
+  expect(markers[0].href).toBe("https://www.chess.com/game/daily/999");
+  expect(markers[0].target).toBe("_blank");
+  expect(markers[0].rel).toBe("noopener noreferrer");
+  expect(markers[0].attributes["aria-label"]).toContain("Daily move ~10:00 (vs Bob, ongoing) — open on Chess.com");
+  expect(markers[1].attributes["aria-label"]).toContain("Daily move ~11:30 (vs Bob, ongoing) — open on Chess.com");
+});
+

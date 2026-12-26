@@ -11,6 +11,7 @@
 }
 .tod-block { background: #0b6bcb; opacity: 0.85; border-radius: 2px; min-width: 3px; }
 .tod-move { background: #b87300; opacity: 0.9; min-width: 4px; }
+.tod-move-ongoing { background: #6a3fa0; }
 .tod-block:hover, .tod-move:hover { opacity: 1; z-index: 2; }
 .tod-block:focus-visible, .tod-move:focus-visible { outline: 2px solid #111; outline-offset: 2px; z-index: 2; }
 .tod-axis .tod-track { background: none; height: 18px; }

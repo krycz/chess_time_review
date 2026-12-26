@@ -245,11 +245,67 @@ function matchesGameId(game, targetId) {
   return false;
 }
 
+// Extract username from a player object, plain username string, or Chess.com profile API URL.
 function getGamePlayerName(player, fallback) {
   const fb = fallback === undefined ? "" : fallback;
   if (!player) return fb;
-  if (typeof player === "string") return player;
+  if (typeof player === "string") {
+    const trimmed = player.trim();
+    if (!trimmed) return fb;
+    const urlMatch = trimmed.match(/^https?:\/\/api\.chess\.com\/pub\/player\/([^/?#]+)\/?$/i);
+    if (urlMatch) {
+      try {
+        return decodeURIComponent(urlMatch[1]);
+      } catch (_e) {
+        return urlMatch[1];
+      }
+    }
+    return trimmed;
+  }
   return player.username || fb;
+}
+
+// Detect whether a game object represents an in-progress (ongoing) daily game.
+function isOngoingGame(game) {
+  if (!game) return false;
+  if (game.is_ongoing === true) return true;
+  if (getGameEndTime(game) != null) return false;
+  return (
+    Number.isFinite(game.last_activity) ||
+    Number.isFinite(game.move_by) ||
+    typeof game.turn === "string" ||
+    getPgnTag(game.pgn || "", "Result") === "*"
+  );
+}
+
+// Normalize a game object returned by Chess.com's Current Daily Chess endpoint
+// (/pub/player/{username}/games) so player fields match the archived game shape.
+function normalizeOngoingDailyGame(game) {
+  if (!game || typeof game !== "object") return game;
+  const pgn = game.pgn || "";
+
+  function normalizeSide(side, colorTag, eloTag) {
+    if (side && typeof side === "object") return side;
+    const tagName = getPgnTag(pgn, colorTag);
+    const urlName = typeof side === "string" ? getGamePlayerName(side, "") : "";
+    const username = tagName || urlName;
+    const rawElo = getPgnTag(pgn, eloTag);
+    const parsedRating = rawElo != null && /^\d+$/.test(rawElo.trim()) ? Number(rawElo.trim()) : null;
+    const normalized = { username, result: "" };
+    if (Number.isFinite(parsedRating)) normalized.rating = parsedRating;
+    if (typeof side === "string" && /^https?:\/\//i.test(side.trim())) {
+      normalized["@id"] = side.trim();
+    }
+    return normalized;
+  }
+
+  return {
+    ...game,
+    time_class: game.time_class || "daily",
+    white: normalizeSide(game.white, "White", "WhiteElo"),
+    black: normalizeSide(game.black, "Black", "BlackElo"),
+    is_ongoing: true,
+  };
 }
 
 function getGamePlayerRating(player) {
@@ -538,6 +594,7 @@ function parseMovesWithClocks(pgn) {
 function computeDurations(parsedMoves, initialTime, increment, opts) {
   const inc = increment || 0;
   const options = opts || {};
+  const useOngoingDailyRemaining = Boolean(options.isOngoingDaily);
   const useDailyDurationEncoding = Boolean(options.isDaily);
   const result = [];
   const prevClock = {
@@ -550,7 +607,12 @@ function computeDurations(parsedMoves, initialTime, increment, opts) {
     if (!halfMove || !halfMove.san) return;
     const after = halfMove.clk;
     let dur = null;
-    if (after != null && useDailyDurationEncoding) {
+    if (after != null && useOngoingDailyRemaining) {
+      if (initialTime != null) {
+        dur = initialTime - after;
+        if (dur < 0) dur = 0;
+      }
+    } else if (after != null && useDailyDurationEncoding) {
       dur = after * 10;
     } else if (after != null && prevClock[color] != null) {
       dur = prevClock[color] + inc - after;
@@ -874,6 +936,67 @@ async function loadRecentGamesFromArchives(fetchImpl, archiveUrls, opts) {
   return { games, archivesLoaded, droppedLatestArchive, failedArchives, rateLimited };
 }
 
+// Fetch in-progress daily games from Chess.com's Current Daily Chess endpoint
+// (/pub/player/{username}/games). Non-fatal on error so completed archives still render.
+async function loadOngoingDailyGames(fetchImpl, username) {
+  const cleanUsername = (username || "").trim().toLowerCase();
+  if (!cleanUsername) {
+    return { games: [], ok: true, status: 200, rateLimited: false };
+  }
+  const fetchFn = typeof fetchImpl === "function" ? fetchImpl : (u) => fetch(u);
+  const url = `https://api.chess.com/pub/player/${encodeURIComponent(cleanUsername)}/games`;
+  try {
+    const res = await fetchFn(url);
+    const ok = Boolean(res && res.ok);
+    const status = res && typeof res.status === "number" ? res.status : 0;
+    if (!ok) {
+      return { games: [], ok: false, status, rateLimited: status === 429 };
+    }
+    const data = await res.json();
+    const rawGames = data && Array.isArray(data.games) ? data.games : [];
+    const games = rawGames
+      .filter((g) => g && typeof g === "object")
+      .map((g) => normalizeOngoingDailyGame(g));
+    return { games, ok: true, status: status || 200, rateLimited: false };
+  } catch (err) {
+    if (typeof console !== "undefined" && typeof console.warn === "function") {
+      console.warn("Failed to load ongoing daily games from " + url + ":", err);
+    }
+    return { games: [], ok: false, status: 0, rateLimited: false };
+  }
+}
+
+// Merge archived (completed) games with ongoing daily games, preferring archived copies
+// when Chess.com's cache briefly returns a just-finished game in both endpoints.
+function mergeGamesWithOngoing(archivedGames, ongoingGames) {
+  const archived = Array.isArray(archivedGames) ? archivedGames.slice() : [];
+  const ongoing = Array.isArray(ongoingGames) ? ongoingGames : [];
+  if (ongoing.length === 0) return archived;
+
+  const seenKeys = new Set();
+  function collectKeys(game) {
+    const keys = [];
+    const id = getGameId(game);
+    if (id) keys.push("id:" + id.toLowerCase());
+    const url = getGameUrl(game);
+    if (url) keys.push("url:" + url.toLowerCase());
+    return keys;
+  }
+
+  for (const g of archived) {
+    for (const k of collectKeys(g)) seenKeys.add(k);
+  }
+
+  const merged = archived.slice();
+  for (const g of ongoing) {
+    const keys = collectKeys(g);
+    if (keys.length > 0 && keys.some((k) => seenKeys.has(k))) continue;
+    for (const k of keys) seenKeys.add(k);
+    merged.push(g);
+  }
+  return merged;
+}
+
 // URL & cross-page navigation helpers
 function getUsernameFromUrl(searchStr) {
   const rawSearch = searchStr !== undefined
@@ -1075,6 +1198,8 @@ if (typeof module !== "undefined" && module.exports) {
     getGameId,
     matchesGameId,
     getGamePlayerName,
+    isOngoingGame,
+    normalizeOngoingDailyGame,
     getGamePlayerRating,
     getGamePerspective,
     getOutcomeForColor,
@@ -1089,6 +1214,8 @@ if (typeof module !== "undefined" && module.exports) {
     computeGameTimeStats,
     durationToBarPercent,
     loadRecentGamesFromArchives,
+    loadOngoingDailyGames,
+    mergeGamesWithOngoing,
     getCurrentMonthArchiveUrl,
     ensureCurrentMonthArchive,
     isImmutablePastArchiveUrl,
