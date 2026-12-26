@@ -10,11 +10,15 @@ let sessionGames = [];
 let sessionArchivesLoaded = 0;
 let sessionUsername = "";
 let sessionGeneration = 0;
+let sessionOngoingError = null;
 
 const archiveFetch = createCachedArchiveFetch((u) => fetch(u));
 
 // Timestamps (Unix seconds) of the user's moves in a daily game, reconstructed
 // by accumulating per-move durations from the game start (see computeDurations).
+// Chess.com freezes daily clocks during vacation, so cumulative (initial - clk)
+// omits vacation pauses (shifting post-vacation timestamps earlier); if total
+// durations overshoot end - start, scale proportionally instead of stacking on end.
 function getMyDailyMoveTimes(game, username, start, end) {
   const pgn = (game && game.pgn) || "";
   if (!pgn || start == null) return [];
@@ -34,11 +38,21 @@ function getMyDailyMoveTimes(game, username, start, end) {
     increment,
     ongoing ? { isOngoingDaily: true } : { isDaily: true }
   );
+  const validMoves = [];
+  let totalMoveDur = 0;
+  for (const m of moves) {
+    if (!Number.isFinite(m.duration)) break;
+    validMoves.push(m);
+    totalMoveDur += Math.max(0, m.duration);
+  }
+  const scale =
+    end != null && end > start && totalMoveDur > end - start
+      ? (end - start) / totalMoveDur
+      : 1;
   const times = [];
   let t = start;
-  for (const m of moves) {
-    if (!Number.isFinite(m.duration)) return times;
-    t += Math.max(0, m.duration);
+  for (const m of validMoves) {
+    t += Math.max(0, m.duration) * scale;
     if (m.color === myColor) times.push(Math.min(t, end || t));
   }
   return times;
@@ -104,7 +118,7 @@ function buildDayIntervals(games, username) {
     if (g.time_class === "daily") {
       const start = getGameStartTime(g);
       for (const t of getMyDailyMoveTimes(g, username, start, end)) {
-        add(t - MOVE_MARK_SECONDS / 2, t + MOVE_MARK_SECONDS / 2, "move", ongoing ? "Ongoing daily move" : "Daily move", t, g);
+        add(t - MOVE_MARK_SECONDS / 2, t + MOVE_MARK_SECONDS / 2, "move", "Daily move", t, g);
       }
     } else {
       const start = getGameStartTime(g);
@@ -247,12 +261,18 @@ function updateLoadMoreButton() {
 
 function updateStatusText() {
   const archiveWord = sessionArchivesLoaded === 1 ? "monthly archive" : "monthly archives";
-  const ongoingCount = sessionGames.filter((g) => isOngoingGame(g)).length;
+  const ongoingCount = sessionGames.filter((g) => isOngoingGame(g) && !isBotGame(g)).length;
+  const ongoingNote =
+    sessionOngoingError === "rate_limited"
+      ? " (ongoing daily games skipped: rate limited)"
+      : sessionOngoingError
+        ? " (ongoing daily games unavailable)"
+        : "";
   if (ongoingCount > 0) {
     if (sessionArchivesLoaded > 0) {
       setStatusMessage(
         el("status"),
-        `Loaded ${sessionGames.length} games (${ongoingCount} ongoing daily) from ${sessionArchivesLoaded} ${archiveWord}.`,
+        `Loaded ${sessionGames.length} games (${ongoingCount} ongoing daily) from ${sessionArchivesLoaded} ${archiveWord}${ongoingNote}.`,
         false
       );
     } else {
@@ -267,7 +287,7 @@ function updateStatusText() {
   }
   setStatusMessage(
     el("status"),
-    `Loaded ${sessionGames.length} games from ${sessionArchivesLoaded} ${archiveWord}.`,
+    `Loaded ${sessionGames.length} games from ${sessionArchivesLoaded} ${archiveWord}${ongoingNote}.`,
     false
   );
 }
@@ -289,6 +309,7 @@ async function loadArchivesForUser(username) {
   sessionArchives = null;
   sessionGames = [];
   sessionArchivesLoaded = 0;
+  sessionOngoingError = null;
   sessionUsername = cleanUser;
 
   try {
@@ -328,8 +349,10 @@ async function loadArchivesForUser(username) {
     }
 
     let ongoingGames = [];
+    let ongoingRes = null;
     if (!rateLimited) {
-      const ongoingRes = await loadOngoingDailyGames(fetch, cleanUser);
+      setStatusMessage(el("status"), "Loading ongoing daily games...", false);
+      ongoingRes = await loadOngoingDailyGames(fetch, cleanUser);
       if (generation !== sessionGeneration) return;
       ongoingGames = ongoingRes.games;
     }
@@ -338,6 +361,13 @@ async function loadArchivesForUser(username) {
 
     if (rateLimited && mergedGames.length === 0) {
       throw new Error(formatChessApiError(429, cleanUser, "archives"));
+    }
+    if (ongoingRes && !ongoingRes.ok && mergedGames.length === 0 && archivesLoaded === 0) {
+      throw new Error(
+        ongoingRes.status
+          ? formatChessApiError(ongoingRes.status, cleanUser, "current games")
+          : "Network error while loading ongoing daily games."
+      );
     }
     if ((!archives || archives.length === 0) && mergedGames.length === 0) {
       throw new Error("No archives found for user.");
@@ -354,6 +384,11 @@ async function loadArchivesForUser(username) {
     sessionArchives = archives || [];
     sessionGames = mergedGames;
     sessionArchivesLoaded = archivesLoaded;
+    sessionOngoingError = rateLimited
+      ? "rate_limited"
+      : ongoingRes && !ongoingRes.ok
+        ? (ongoingRes.rateLimited ? "rate_limited" : "unavailable")
+        : null;
     updateStatusText();
     updateLoadMoreButton();
     renderChart(sessionGames, cleanUser);

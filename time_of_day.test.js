@@ -262,3 +262,37 @@ test("ongoing daily games decode remaining clocks, render with ongoing style, an
   expect(markers[1].attributes["aria-label"]).toContain("Daily move ~11:30 (vs Bob, ongoing) — open on Chess.com");
 });
 
+test("getMyDailyMoveTimes scales durations into [start, end] instead of stacking on end", () => {
+  const context = {
+    ...utils,
+    el: () => ({ addEventListener: () => {}, focus: () => {} }),
+    document: { querySelectorAll: () => [], getElementById: () => null },
+    fetch: () => Promise.resolve({ ok: true, status: 200, json: async () => ({}) }),
+    window: { location: { search: "" } },
+    URLSearchParams,
+  };
+  vm.runInNewContext(source, context);
+  const start = 10000;
+  const end = 13600; // 3600s elapsed
+  const game = utils.normalizeOngoingDailyGame({
+    url: "https://www.chess.com/game/daily/1001",
+    white: "https://api.chess.com/pub/player/alice",
+    black: "https://api.chess.com/pub/player/bob",
+    start_time: start,
+    last_activity: end,
+    time_control: "1/259200",
+    time_class: "daily",
+    // Total duration = 1800 + 1800 + 3600 = 7200s (2x elapsed) -> scaled by 0.5
+    pgn: `[White "Alice"]
+[Black "Bob"]
+[TimeControl "1/259200"]
+[Result "*"]
+
+1. e4 {[%clk 71:30:00]} 1... e5 {[%clk 71:30:00]} 2. Nf3 {[%clk 71:00:00]} *`,
+  });
+  const times = context.getMyDailyMoveTimes(game, "Alice", start, end);
+  expect(times).toEqual([10900, 13600]);
+  expect(times[0]).toBeLessThan(times[1]);
+});
+
+

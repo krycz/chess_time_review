@@ -1084,7 +1084,9 @@ describe("ongoing daily game helpers", () => {
   test("isOngoingGame identifies ongoing daily games without misclassifying finished or undated fixtures", () => {
     expect(isOngoingGame({ is_ongoing: true })).toBe(true);
     expect(isOngoingGame({ start_time: 1000, last_activity: 2000, turn: "white" })).toBe(true);
-    expect(isOngoingGame({ pgn: '[Result "*"]\n\n1. e4 *' })).toBe(true);
+    expect(isOngoingGame({ start_time: 1000, move_by: 5000 })).toBe(true);
+    expect(isOngoingGame({ pgn: '[Result "*"]\n\n1. e4 *' })).toBe(false);
+    expect(isOngoingGame({ turn: "white" })).toBe(false);
     expect(isOngoingGame({ start_time: 1000, end_time: 2000, last_activity: 2000 })).toBe(false);
     expect(isOngoingGame({ start_time: 1000, time_class: "daily", pgn: "moves" })).toBe(false);
   });
@@ -1123,6 +1125,27 @@ describe("ongoing daily game helpers", () => {
     });
     expect(noPgn.white.username).toBe("alice");
     expect(noPgn.black.username).toBe("bob");
+
+    // URL fallback when PGN uses the standard '?' unknown placeholder
+    const unknownTag = normalizeOngoingDailyGame({
+      white: "https://api.chess.com/pub/player/alice",
+      black: "https://api.chess.com/pub/player/bob",
+      pgn: '[White "?"]\n[Black " ? "]\n[Result "*"]\n\n1. e4 *',
+    });
+    expect(unknownTag.white.username).toBe("alice");
+    expect(unknownTag.black.username).toBe("bob");
+  });
+
+  test("getGameId preserves full UUIDs that start with digits instead of truncating", () => {
+    const { getGameId } = require("./utils.js");
+    expect(
+      getGameId({
+        url: "https://www.chess.com/game/daily/1096486884",
+        pgn: '[Link "https://www.chess.com/game/daily/254dc436-fc7a-11f1-b6c9-58159601000b"]',
+      })
+    ).toBe("254dc436-fc7a-11f1-b6c9-58159601000b");
+    expect(getGameId({ url: "https://www.chess.com/game/daily/1096486884" })).toBe("daily/1096486884");
+    expect(getGameId({ url: "https://www.chess.com/game/live/12345?foo=bar" })).toBe("live/12345");
   });
 
   test("computeDurations decodes ongoing daily remaining-clock annotations independently per move", () => {
@@ -1187,5 +1210,48 @@ describe("ongoing daily game helpers", () => {
     expect(merged[0].end_time).toBe(5000);
     expect(merged[1].url).toBe("https://www.chess.com/game/daily/200");
   });
+
+  test("mergeGamesWithOngoing deduplicates archived UUID PGN Link against ongoing numeric URL", () => {
+    const archived = [
+      {
+        url: "https://www.chess.com/game/daily/1087286452",
+        uuid: "e7a370b4-f5a2-11f1-bf18-5f27b101000b",
+        pgn: '[Link "https://www.chess.com/game/daily/e7a370b4-f5a2-11f1-bf18-5f27b101000b"]',
+        end_time: 5000,
+      },
+      {
+        url: "https://www.chess.com/game/daily/1096486884",
+        uuid: "254dc436-fc7a-11f1-b6c9-58159601000b",
+        pgn: '[Link "https://www.chess.com/game/daily/254dc436-fc7a-11f1-b6c9-58159601000b"]',
+        end_time: 5500,
+      },
+    ];
+    const ongoing = [
+      {
+        url: "https://www.chess.com/game/daily/1087286452",
+        pgn: '[Link "https://www.chess.com/game/daily/1087286452"]',
+        is_ongoing: true,
+        last_activity: 4999,
+      },
+      {
+        url: "https://www.chess.com/game/daily/1096486884",
+        pgn: '[Link "https://www.chess.com/game/daily/1096486884"]',
+        is_ongoing: true,
+        last_activity: 5499,
+      },
+      {
+        url: "https://www.chess.com/game/daily/1096486999",
+        pgn: '[Link "https://www.chess.com/game/daily/1096486999"]',
+        is_ongoing: true,
+        last_activity: 6000,
+      },
+    ];
+    const merged = mergeGamesWithOngoing(archived, ongoing);
+    expect(merged).toHaveLength(3);
+    expect(merged[0].end_time).toBe(5000);
+    expect(merged[1].end_time).toBe(5500);
+    expect(merged[2].url).toBe("https://www.chess.com/game/daily/1096486999");
+  });
 });
+
 

@@ -240,5 +240,56 @@ describe("time of day loading sessions", () => {
     expect(state(context).sessionGames[0].is_ongoing).toBe(true);
     expect(elements.status.textContent).toBe("Loaded 1 ongoing daily game.");
   });
+
+  test("surfaces ongoing fetch failures as a status note with archives and as an error without archives", async () => {
+    const { context, elements } = setup();
+    context.fetch.mockImplementation(async (url) => {
+      if (url.endsWith("/games/archives")) {
+        return response({ archives: ["https://api.chess.com/pub/player/alice/games/2026/12"] });
+      }
+      if (url.endsWith("/games")) {
+        return { ok: false, status: 500, json: async () => ({}) };
+      }
+      return response({});
+    });
+    context.loadRecentGamesFromArchives.mockResolvedValue({
+      games: [{ url: "https://www.chess.com/game/daily/1", end_time: 2100, time_class: "daily" }],
+      archivesLoaded: 1,
+      failedArchives: [],
+      rateLimited: false,
+    });
+
+    await context.loadArchivesForUser("alice");
+    expect(state(context).sessionGames).toHaveLength(1);
+    expect(elements.status.textContent).toBe(
+      "Loaded 1 games from 1 monthly archive (ongoing daily games unavailable)."
+    );
+
+    // 429 with archives still renders archives with rate-limited note
+    context.fetch.mockImplementation(async (url) => {
+      if (url.endsWith("/games/archives")) {
+        return response({ archives: ["https://api.chess.com/pub/player/alice/games/2026/12"] });
+      }
+      if (url.endsWith("/games")) {
+        return { ok: false, status: 429, json: async () => ({}) };
+      }
+      return response({});
+    });
+    await context.loadArchivesForUser("alice");
+    expect(elements.status.textContent).toBe(
+      "Loaded 1 games from 1 monthly archive (ongoing daily games skipped: rate limited)."
+    );
+
+    // Empty archives + 429 on /games surfaces rate limit error instead of "No archives found"
+    context.fetch.mockImplementation(async (url) => {
+      if (url.endsWith("/games/archives")) return response({ archives: [] });
+      if (url.endsWith("/games")) return { ok: false, status: 429, json: async () => ({}) };
+      return response({});
+    });
+    await context.loadArchivesForUser("newbie");
+    expect(elements.status.textContent).toContain("429");
+    expect(elements.status.textContent).not.toContain("No archives found");
+  });
 });
+
 

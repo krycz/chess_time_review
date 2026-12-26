@@ -11,6 +11,7 @@ let sessionGames = []; // all games loaded so far, across all archives
 let sessionArchivesLoaded = 0; // how many of the most-recent archives are loaded
 let sessionUsername = "";
 let sessionGeneration = 0;
+let sessionOngoingError = null;
 let activeTimelineCleanup = null;
 
 const archiveFetch = createCachedArchiveFetch((u) => fetch(u));
@@ -67,6 +68,7 @@ function getDailyMoveProgressPoints(game, opts) {
       ? Math.max(0, Math.min(opts.end, lastActivity) - opts.start)
       : Math.min(barDuration, totalDuration);
     activeFrac = Math.min(1, Math.max(0, movesSpan / barDuration));
+    if (activeFrac <= 0) return null;
   }
 
   const points = [[0, 0]];
@@ -765,11 +767,17 @@ function updateStatusText(archivesLoaded) {
   const archiveWord = archivesLoaded === 1 ? "archive" : "archives";
   const dailyGames = sessionGames.filter((g) => g.time_class === "daily" && !isBotGame(g));
   const ongoingCount = dailyGames.filter((g) => isOngoingGame(g)).length;
+  const ongoingNote =
+    sessionOngoingError === "rate_limited"
+      ? " (ongoing daily games skipped: rate limited)"
+      : sessionOngoingError
+        ? " (ongoing daily games unavailable)"
+        : "";
   if (ongoingCount > 0) {
     if (archivesLoaded > 0) {
       setStatusMessage(
         el("status"),
-        `Loaded ${sessionGames.length} games (${dailyGames.length} daily, ${ongoingCount} ongoing) from ${archivesLoaded} recent ${archiveWord}.`,
+        `Loaded ${sessionGames.length} games (${dailyGames.length} daily, ${ongoingCount} ongoing) from ${archivesLoaded} recent ${archiveWord}${ongoingNote}.`,
         false
       );
     } else {
@@ -784,7 +792,7 @@ function updateStatusText(archivesLoaded) {
   }
   setStatusMessage(
     el("status"),
-    `Loaded ${sessionGames.length} games (${dailyGames.length} daily) from ${archivesLoaded} recent ${archiveWord}.`,
+    `Loaded ${sessionGames.length} games (${dailyGames.length} daily) from ${archivesLoaded} recent ${archiveWord}${ongoingNote}.`,
     false
   );
 }
@@ -804,6 +812,7 @@ async function loadArchivesForUser(username) {
   sessionArchives = null;
   sessionGames = [];
   sessionArchivesLoaded = 0;
+  sessionOngoingError = null;
   sessionUsername = cleanUser;
 
   try {
@@ -852,9 +861,10 @@ async function loadArchivesForUser(username) {
     }
 
     let ongoingGames = [];
+    let ongoingRes = null;
     if (!rateLimited) {
       setStatusMessage(el("status"), "Loading ongoing daily games...", false);
-      const ongoingRes = await loadOngoingDailyGames(fetch, cleanUser);
+      ongoingRes = await loadOngoingDailyGames(fetch, cleanUser);
       if (generation !== sessionGeneration) return;
       ongoingGames = ongoingRes.games;
     }
@@ -863,6 +873,13 @@ async function loadArchivesForUser(username) {
 
     if (rateLimited && mergedGames.length === 0) {
       throw new Error(formatChessApiError(429, cleanUser, "archives"));
+    }
+    if (ongoingRes && !ongoingRes.ok && mergedGames.length === 0 && archivesLoaded === 0) {
+      throw new Error(
+        ongoingRes.status
+          ? formatChessApiError(ongoingRes.status, cleanUser, "current games")
+          : "Network error while loading ongoing daily games."
+      );
     }
     if ((!archives || archives.length === 0) && mergedGames.length === 0) {
       throw new Error("No archives found for user.");
@@ -879,6 +896,11 @@ async function loadArchivesForUser(username) {
     sessionArchives = archives || [];
     sessionGames = mergedGames;
     sessionArchivesLoaded = archivesLoaded;
+    sessionOngoingError = rateLimited
+      ? "rate_limited"
+      : ongoingRes && !ongoingRes.ok
+        ? (ongoingRes.rateLimited ? "rate_limited" : "unavailable")
+        : null;
 
     updateStatusText(archivesLoaded);
     updateLoadMoreButton();

@@ -212,16 +212,21 @@ function getGameUrl(game) {
   return sanitizeChessComUrl(getPgnTag(game.pgn || "", "Link")) || sanitizeChessComUrl(game.url);
 }
 
+// Extract a stable, URL-friendly identifier from a validated Chess.com game URL.
+function extractGameIdFromUrl(url) {
+  if (!url) return null;
+  const m = url.match(/\/game\/((?:live|daily)\/\d+|\d+)(?:[/?#]|$)/i);
+  if (m) return m[1].toLowerCase();
+  const tail = url.replace(/[?#].*$/, "").replace(/\/+$/, "").split("/").pop();
+  return tail || null;
+}
+
 // Extract a stable, URL-friendly identifier for a game (e.g. "live/123456" or "daily/98765").
 function getGameId(game) {
   if (!game) return null;
   const url = getGameUrl(game);
-  if (url) {
-    const m = url.match(/\/game\/((?:live|daily)\/\d+|\d+)/i);
-    if (m) return m[1].toLowerCase();
-    const tail = url.replace(/\/+$/, "").split("/").pop();
-    if (tail) return tail;
-  }
+  const idFromUrl = extractGameIdFromUrl(url);
+  if (idFromUrl) return idFromUrl;
   if (game.uuid) return String(game.uuid);
   if (game.id != null) return String(game.id);
   const endTs = getGameEndTime(game);
@@ -270,12 +275,7 @@ function isOngoingGame(game) {
   if (!game) return false;
   if (game.is_ongoing === true) return true;
   if (getGameEndTime(game) != null) return false;
-  return (
-    Number.isFinite(game.last_activity) ||
-    Number.isFinite(game.move_by) ||
-    typeof game.turn === "string" ||
-    getPgnTag(game.pgn || "", "Result") === "*"
-  );
+  return Number.isFinite(game.last_activity) || Number.isFinite(game.move_by);
 }
 
 // Normalize a game object returned by Chess.com's Current Daily Chess endpoint
@@ -286,7 +286,8 @@ function normalizeOngoingDailyGame(game) {
 
   function normalizeSide(side, colorTag, eloTag) {
     if (side && typeof side === "object") return side;
-    const tagName = getPgnTag(pgn, colorTag);
+    const rawTagName = getPgnTag(pgn, colorTag);
+    const tagName = rawTagName && rawTagName.trim() !== "?" ? rawTagName.trim() : "";
     const urlName = typeof side === "string" ? getGamePlayerName(side, "") : "";
     const username = tagName || urlName;
     const rawElo = getPgnTag(pgn, eloTag);
@@ -976,10 +977,20 @@ function mergeGamesWithOngoing(archivedGames, ongoingGames) {
   const seenKeys = new Set();
   function collectKeys(game) {
     const keys = [];
+    if (!game || typeof game !== "object") return keys;
+    const candidateUrls = [
+      sanitizeChessComUrl(getPgnTag(game.pgn || "", "Link")),
+      sanitizeChessComUrl(game.url),
+    ];
+    for (const url of candidateUrls) {
+      if (!url) continue;
+      keys.push("url:" + url.toLowerCase());
+      const urlId = extractGameIdFromUrl(url);
+      if (urlId) keys.push("id:" + urlId.toLowerCase());
+    }
     const id = getGameId(game);
     if (id) keys.push("id:" + id.toLowerCase());
-    const url = getGameUrl(game);
-    if (url) keys.push("url:" + url.toLowerCase());
+    if (game.uuid) keys.push("uuid:" + String(game.uuid).toLowerCase());
     return keys;
   }
 

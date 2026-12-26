@@ -548,5 +548,77 @@ describe("daily_game_timeline async session race protection", () => {
     expect(elements.status.textContent).toBe("Loaded 1 ongoing daily game.");
     expect(context.buildTimeline).toHaveBeenCalledTimes(1);
   });
+
+  test("returns null progress curve when activeFrac is 0 and surfaces ongoing fetch failures", async () => {
+    const zeroSpanGame = utils.normalizeOngoingDailyGame({
+      url: "https://www.chess.com/game/daily/889",
+      white: "https://api.chess.com/pub/player/kr_cz",
+      black: "https://api.chess.com/pub/player/rival",
+      start_time: 100000,
+      last_activity: 100000,
+      time_control: "1/259200",
+      time_class: "daily",
+      pgn: `[White "kr_cz"]
+[Black "rival"]
+[TimeControl "1/259200"]
+[Result "*"]
+
+1. e4 {[%clk 71:45:00]} *`,
+    });
+    expect(getDailyMoveProgressPoints(zeroSpanGame, { start: 100000, end: 107200 })).toBeNull();
+
+    const source = fs.readFileSync(path.join(__dirname, "daily_game_timeline.js"), "utf8");
+    const elements = {};
+    const el = (id) =>
+      (elements[id] ||= {
+        style: {},
+        textContent: "",
+        innerHTML: "",
+        value: "",
+        disabled: false,
+        classList: { toggle: jest.fn() },
+        addEventListener: jest.fn(),
+        focus: jest.fn(),
+      });
+
+    const context = vm.createContext({
+      ...utils,
+      el,
+      fetch: jest.fn(async (url) => {
+        if (url.endsWith("/games/archives")) {
+          return { ok: true, status: 200, json: async () => ({ archives: ["m1"] }) };
+        }
+        return { ok: false, status: 503, json: async () => ({}) };
+      }),
+      createCachedArchiveFetch: (fn) => fn,
+      ensureCurrentMonthArchive: (a) => a,
+      loadRecentGamesFromArchives: jest.fn(async () => ({
+        games: [{ url: "https://www.chess.com/game/daily/1", end_time: 2100, time_class: "daily" }],
+        archivesLoaded: 1,
+        droppedLatestArchive: false,
+        failedArchives: [],
+        rateLimited: false,
+      })),
+      window: { location: { search: "" } },
+      URLSearchParams,
+    });
+    vm.runInContext(source, context);
+    context.buildTimeline = jest.fn();
+
+    await context.loadArchivesForUser("alice");
+    expect(elements.status.textContent).toBe(
+      "Loaded 1 games (1 daily) from 1 recent archive (ongoing daily games unavailable)."
+    );
+
+    // Empty archives + 429 on /games surfaces rate limit error
+    context.fetch.mockImplementation(async (url) => {
+      if (url.endsWith("/games/archives")) return { ok: true, status: 200, json: async () => ({ archives: [] }) };
+      return { ok: false, status: 429, json: async () => ({}) };
+    });
+    await context.loadArchivesForUser("newbie");
+    expect(elements.status.textContent).toContain("429");
+    expect(elements.status.textContent).not.toContain("No archives found");
+  });
 });
+
 
