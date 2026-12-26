@@ -8,6 +8,7 @@
   --tod-blitz: #2563eb;
   --tod-rapid: #0e9384;
   --tod-daily: #a35f00;
+  --tod-daily-ongoing: #b81d6a;
   --tod-weekday-bg: #f1f3f5;
   --tod-weekday-label: #4b5563;
   --tod-weekend-bg: #e2f2e7;
@@ -32,6 +33,7 @@
 .tod-swatch-blitz { background: var(--tod-blitz); }
 .tod-swatch-rapid { background: var(--tod-rapid); }
 .tod-swatch-daily { background: var(--tod-daily); }
+.tod-swatch-daily-ongoing { background: var(--tod-daily-ongoing); }
 .tod-swatch-weekday { background: var(--tod-weekday-bg); box-shadow: inset 0 0 0 1px #c8cfd8; }
 .tod-swatch-weekend { background: var(--tod-weekend-bg); box-shadow: inset 0 0 0 1px #9ecfb0; }
 .tod-swatch-holiday { background: var(--tod-holiday-bg); box-shadow: inset 0 0 0 1px #eba7bd; }
@@ -82,6 +84,7 @@
 .tod-block-blitz { background: var(--tod-blitz); }
 .tod-block-rapid { background: var(--tod-rapid); }
 .tod-move { background: var(--tod-daily); min-width: 4px; }
+.tod-move-ongoing { background: var(--tod-daily-ongoing); }
 .tod-block:hover, .tod-move:hover { filter: brightness(1.18); z-index: 2; }
 .tod-visually-hidden {
   position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px;

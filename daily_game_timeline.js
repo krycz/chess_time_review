@@ -11,6 +11,7 @@ let sessionGames = []; // all games loaded so far, across all archives
 let sessionArchivesLoaded = 0; // how many of the most-recent archives are loaded
 let sessionUsername = "";
 let sessionGeneration = 0;
+let sessionOngoingError = null;
 let activeTimelineCleanup = null;
 
 const archiveFetch = createCachedArchiveFetch((u) => fetch(u));
@@ -30,7 +31,7 @@ function teardownTimeline() {
 // moveFraction] points (each in [0, 1]) where moveFraction tracks completed
 // half-moves (plies) as a fraction of total half-moves, over the game's elapsed time.
 // Returns null when there isn't enough reliable data.
-function getDailyMoveProgressPoints(game) {
+function getDailyMoveProgressPoints(game, opts) {
   const pgn = (game && game.pgn) || "";
   if (!pgn) return null;
   const parsedMoves = parseMovesWithClocks(pgn);
@@ -42,7 +43,13 @@ function getDailyMoveProgressPoints(game) {
 
   const timeControl = getPgnTag(pgn, "TimeControl") || game.time_control || null;
   const { initial, increment } = parseTimeControl(timeControl);
-  const flatMoves = computeDurations(parsedMoves, initial, increment, { isDaily: true });
+  const ongoing = isOngoingGame(game);
+  const flatMoves = computeDurations(
+    parsedMoves,
+    initial,
+    increment,
+    ongoing ? { isOngoingDaily: true } : { isDaily: true }
+  );
   if (flatMoves.length === 0) return null;
 
   // Skip the overlay if more than 20% of moves lack usable duration data.
@@ -53,12 +60,26 @@ function getDailyMoveProgressPoints(game) {
   const totalDuration = durations.reduce((a, b) => a + b, 0);
   if (totalDuration <= 0) return null;
 
+  let activeFrac = 1;
+  if (ongoing && opts && Number.isFinite(opts.start) && Number.isFinite(opts.end) && opts.end > opts.start) {
+    const barDuration = opts.end - opts.start;
+    const lastActivity = Number.isFinite(game.last_activity) ? game.last_activity : null;
+    const movesSpan = lastActivity != null
+      ? Math.max(0, Math.min(opts.end, lastActivity) - opts.start)
+      : Math.min(barDuration, totalDuration);
+    activeFrac = Math.min(1, Math.max(0, movesSpan / barDuration));
+    if (activeFrac <= 0) return null;
+  }
+
   const points = [[0, 0]];
   let cumDur = 0;
   durations.forEach((d, i) => {
     cumDur += d;
-    points.push([cumDur / totalDuration, (i + 1) / flatMoves.length]);
+    points.push([(cumDur / totalDuration) * activeFrac, (i + 1) / flatMoves.length]);
   });
+  if (activeFrac < 1) {
+    points.push([1, 1]);
+  }
   return points;
 }
 
@@ -136,32 +157,41 @@ function generateTimelineTicks(viewStart, viewEnd) {
   return ticks;
 }
 
-// Pack non-overlapping dated daily games into compact horizontal rows.
-function packTimelineRows(games, username) {
+// Pack non-overlapping dated daily games (finished and ongoing) into compact horizontal rows.
+function packTimelineRows(games, username, opts) {
+  const nowSec = opts && Number.isFinite(opts.nowSec) ? opts.nowSec : Math.floor(Date.now() / 1000);
   const daily = (games || []).filter((g) => g && g.time_class === "daily" && !isBotGame(g));
-  const dated = daily.filter((g) => Number.isFinite(getGameEndTime(g)));
 
-  const withTimes = dated
+  const withTimes = daily
     .map((g) => {
+      const ongoing = isOngoingGame(g);
+      if (ongoing) {
+        const start = getGameStartTime(g);
+        if (!Number.isFinite(start)) return null;
+        const lastActivity = Number.isFinite(g.last_activity) ? g.last_activity : null;
+        const end = Math.max(nowSec, lastActivity || 0, start + 1);
+        return { game: g, start, end, isOngoing: true, lastActivity };
+      }
       const end = getGameEndTime(g);
+      if (!Number.isFinite(end)) return null;
       const start = getGameStartTime(g, 86400);
-      return { game: g, start, end };
+      return { game: g, start, end, isOngoing: false, lastActivity: null };
     })
-    .filter((d) => Number.isFinite(d.start) && Number.isFinite(d.end) && d.start < d.end);
+    .filter((d) => d && Number.isFinite(d.start) && Number.isFinite(d.end) && d.start < d.end);
 
   const sorted = [...withTimes].sort((a, b) => a.start - b.start);
   const rowEndTimes = [];
   const rowData = [];
 
   sorted.forEach((d) => {
-    const { game, start, end } = d;
+    const { game, start, end, isOngoing, lastActivity } = d;
     const perspective = getGamePerspective(game, username);
-    const outcome = getOutcomeClass(game, username);
+    const outcome = isOngoing ? "ongoing" : getOutcomeClass(game, username);
     const opponent = perspective.opponent;
     const durSec = end - start;
     const gameUrl = getGameUrl(game);
-    const reviewUrl = buildGameReviewUrl(game, username);
-    const progressPoints = getDailyMoveProgressPoints(game);
+    const reviewUrl = isOngoing ? null : buildGameReviewUrl(game, username);
+    const progressPoints = getDailyMoveProgressPoints(game, isOngoing ? { start, end } : undefined);
 
     let rowIndex = rowEndTimes.findIndex((rowEnd) => rowEnd <= start);
     if (rowIndex === -1) {
@@ -178,6 +208,11 @@ function packTimelineRows(games, username) {
       outcome,
       opponent,
       isMatchedUser: Boolean(perspective.myColor),
+      myColor: perspective.myColor,
+      isOngoing,
+      lastActivity,
+      turn: typeof game.turn === "string" ? game.turn : null,
+      moveBy: Number.isFinite(game.move_by) ? game.move_by : null,
       durSec,
       gameUrl,
       reviewUrl,
@@ -312,16 +347,43 @@ function buildTimeline(games, username) {
   }
 
   function showTooltipAt(item, x, y) {
-    const { start, end, durSec, outcome, opponent, isMatchedUser, myResult, oppResult } = item;
+    const {
+      start, end, durSec, outcome, opponent, isMatchedUser,
+      myResult, oppResult, isOngoing, lastActivity, turn, moveBy, myColor,
+    } = item;
     const startLocal = new Date(start * 1000).toLocaleString();
-    const endLocal = new Date(end * 1000).toLocaleString();
     const durStr = fmtSeconds(durSec);
+    const header = isMatchedUser ? `vs ${opponent}` : opponent;
+
+    if (isOngoing) {
+      const turnColor = turn === "white" ? "w" : turn === "black" ? "b" : null;
+      let turnLine = null;
+      if (turnColor) {
+        const mover = myColor
+          ? (turnColor === myColor ? "Your move" : `${opponent}'s move`)
+          : `${turn[0].toUpperCase()}${turn.slice(1)} to move`;
+        const vacSuffix = moveBy === 0 ? " (on vacation)" : "";
+        turnLine = `Turn: ${mover}${vacSuffix}`;
+      }
+      tooltip.textContent = [
+        header,
+        `Started:   ${startLocal}`,
+        Number.isFinite(lastActivity) ? `Last move: ${new Date(lastActivity * 1000).toLocaleString()}` : null,
+        `Elapsed:   ${durStr}`,
+        "In progress ⏳",
+        turnLine,
+        item.gameUrl ? "Click: open on Chess.com" : null,
+      ].filter(Boolean).join("\n");
+      positionTooltip(tooltip, x, y, 14, 14);
+      return;
+    }
+
+    const endLocal = new Date(end * 1000).toLocaleString();
     const outcomeLabel =
       outcome === "win" ? "Win ✅" :
       outcome === "loss" ? "Loss ❌" :
       outcome === "draw" ? "Draw 🤝" : "Unknown ❔";
     const resultMethod = getGameResultMethod(myResult, oppResult, outcome);
-    const header = isMatchedUser ? `vs ${opponent}` : opponent;
     tooltip.textContent = [
       header,
       `Started: ${startLocal}`,
@@ -341,7 +403,7 @@ function buildTimeline(games, username) {
     rowEl.className = "timeline-row";
 
     const barEntries = items.map((item) => {
-      const { outcome, opponent, isMatchedUser, durSec, gameUrl, reviewUrl, progressPoints } = item;
+      const { outcome, opponent, isMatchedUser, isOngoing, durSec, gameUrl, reviewUrl, progressPoints } = item;
       const bar = document.createElement("a");
       bar.className = `game-bar game-bar-${outcome}`;
       bar.draggable = false;
@@ -354,7 +416,12 @@ function buildTimeline(games, username) {
         }
       }
       const labelText = isMatchedUser ? `vs ${opponent}` : opponent;
-      bar.setAttribute("aria-label", `${labelText} (${outcome}), duration ${fmtSeconds(durSec)}`);
+      bar.setAttribute(
+        "aria-label",
+        isOngoing
+          ? `${labelText} (ongoing), elapsed ${fmtSeconds(durSec)}${gameUrl ? " — open on Chess.com" : ""}`
+          : `${labelText} (${outcome}), duration ${fmtSeconds(durSec)}`
+      );
 
       bar.addEventListener("click", (e) => {
         if (e.shiftKey && gameUrl) {
@@ -698,10 +765,34 @@ function updateLoadMoreButton() {
 
 function updateStatusText(archivesLoaded) {
   const archiveWord = archivesLoaded === 1 ? "archive" : "archives";
-  const dailyCount = sessionGames.filter((g) => g.time_class === "daily" && !isBotGame(g)).length;
+  const dailyGames = sessionGames.filter((g) => g.time_class === "daily" && !isBotGame(g));
+  const ongoingCount = dailyGames.filter((g) => isOngoingGame(g)).length;
+  const ongoingNote =
+    sessionOngoingError === "rate_limited"
+      ? " (ongoing daily games skipped: rate limited)"
+      : sessionOngoingError
+        ? " (ongoing daily games unavailable)"
+        : "";
+  if (ongoingCount > 0) {
+    if (archivesLoaded > 0) {
+      setStatusMessage(
+        el("status"),
+        `Loaded ${sessionGames.length} games (${dailyGames.length} daily, ${ongoingCount} ongoing) from ${archivesLoaded} recent ${archiveWord}${ongoingNote}.`,
+        false
+      );
+    } else {
+      const gameWord = ongoingCount === 1 ? "game" : "games";
+      setStatusMessage(
+        el("status"),
+        `Loaded ${ongoingCount} ongoing daily ${gameWord}.`,
+        false
+      );
+    }
+    return;
+  }
   setStatusMessage(
     el("status"),
-    `Loaded ${sessionGames.length} games (${dailyCount} daily) from ${archivesLoaded} recent ${archiveWord}.`,
+    `Loaded ${sessionGames.length} games (${dailyGames.length} daily) from ${archivesLoaded} recent ${archiveWord}${ongoingNote}.`,
     false
   );
 }
@@ -721,6 +812,7 @@ async function loadArchivesForUser(username) {
   sessionArchives = null;
   sessionGames = [];
   sessionArchivesLoaded = 0;
+  sessionOngoingError = null;
   sessionUsername = cleanUser;
 
   try {
@@ -734,10 +826,15 @@ async function loadArchivesForUser(username) {
     const rawArchives = Array.isArray(data.archives) ? data.archives : [];
     const archives = ensureCurrentMonthArchive(rawArchives, cleanUser);
     const hasSyntheticCurrentMonth = archives.length > rawArchives.length;
-    if (!archives || archives.length === 0) throw new Error("No archives found for user.");
 
-    const { games: loadedGames, archivesLoaded, droppedLatestArchive, failedArchives, rateLimited } =
-      await loadRecentGamesFromArchives(archiveFetch, archives, {
+    let loadedGames = [];
+    let archivesLoaded = 0;
+    let droppedLatestArchive = false;
+    let failedArchives = [];
+    let rateLimited = false;
+
+    if (archives && archives.length > 0) {
+      const loaded = await loadRecentGamesFromArchives(archiveFetch, archives, {
         minGames: MIN_GAMES_TO_LOAD,
         minArchives: MIN_ARCHIVES_TO_LOAD,
         maxArchives: MAX_ARCHIVES_TO_LOAD,
@@ -751,18 +848,43 @@ async function loadArchivesForUser(username) {
           );
         },
       });
-    if (generation !== sessionGeneration) return;
+      if (generation !== sessionGeneration) return;
+      loadedGames = loaded.games;
+      archivesLoaded = loaded.archivesLoaded;
+      droppedLatestArchive = loaded.droppedLatestArchive;
+      failedArchives = loaded.failedArchives;
+      rateLimited = loaded.rateLimited;
 
-    if (droppedLatestArchive) {
-      archives.pop();
+      if (droppedLatestArchive) {
+        archives.pop();
+      }
     }
-    if (rateLimited && loadedGames.length === 0) {
+
+    let ongoingGames = [];
+    let ongoingRes = null;
+    if (!rateLimited) {
+      setStatusMessage(el("status"), "Loading ongoing daily games...", false);
+      ongoingRes = await loadOngoingDailyGames(fetch, cleanUser);
+      if (generation !== sessionGeneration) return;
+      ongoingGames = ongoingRes.games;
+    }
+
+    const mergedGames = mergeGamesWithOngoing(loadedGames, ongoingGames);
+
+    if (rateLimited && mergedGames.length === 0) {
       throw new Error(formatChessApiError(429, cleanUser, "archives"));
     }
-    if (archives.length === 0) {
+    if (ongoingRes && !ongoingRes.ok && mergedGames.length === 0 && archivesLoaded === 0) {
+      throw new Error(
+        ongoingRes.status
+          ? formatChessApiError(ongoingRes.status, cleanUser, "current games")
+          : "Network error while loading ongoing daily games."
+      );
+    }
+    if ((!archives || archives.length === 0) && mergedGames.length === 0) {
       throw new Error("No archives found for user.");
     }
-    if (failedArchives && failedArchives.length > 0 && loadedGames.length === 0 && archivesLoaded === failedArchives.length) {
+    if (failedArchives && failedArchives.length > 0 && mergedGames.length === 0 && archivesLoaded === failedArchives.length) {
       const firstStatus = failedArchives[0].status;
       throw new Error(
         firstStatus
@@ -771,9 +893,14 @@ async function loadArchivesForUser(username) {
       );
     }
 
-    sessionArchives = archives;
-    sessionGames = loadedGames;
+    sessionArchives = archives || [];
+    sessionGames = mergedGames;
     sessionArchivesLoaded = archivesLoaded;
+    sessionOngoingError = rateLimited
+      ? "rate_limited"
+      : ongoingRes && !ongoingRes.ok
+        ? (ongoingRes.rateLimited ? "rate_limited" : "unavailable")
+        : null;
 
     updateStatusText(archivesLoaded);
     updateLoadMoreButton();
@@ -807,7 +934,9 @@ async function loadAdditionalMonth() {
     if (generation !== sessionGeneration) return;
     const monthGames = monthData && Array.isArray(monthData.games) ? monthData.games : [];
 
-    sessionGames = sessionGames.concat(monthGames);
+    const existingArchived = sessionGames.filter((g) => !isOngoingGame(g));
+    const existingOngoing = sessionGames.filter((g) => isOngoingGame(g));
+    sessionGames = mergeGamesWithOngoing(existingArchived.concat(monthGames), existingOngoing);
     sessionArchivesLoaded++;
 
     updateStatusText(sessionArchivesLoaded);
