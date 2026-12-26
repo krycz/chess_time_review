@@ -34,7 +34,7 @@ function formatGameSelectDate(endTime) {
 
 function isShowAfterMoveEnabled() {
   const cb = typeof document !== "undefined" ? el("showAfterMoveCheckbox") : null;
-  return cb ? Boolean(cb.checked) : true;
+  return cb ? Boolean(cb.checked) : false;
 }
 
 function getMaxStepIndex() {
@@ -234,7 +234,9 @@ function updateActiveMoveRow(opts) {
   if (!container) return;
   const rows = container.querySelectorAll(".move-row");
   if (!rows.length) return;
-  const focusIdx = selectedMoveIndex >= 0 && selectedMoveIndex < rows.length ? selectedMoveIndex : 0;
+  const focusIdx = selectedMoveIndex >= rows.length
+    ? rows.length - 1
+    : (selectedMoveIndex >= 0 ? selectedMoveIndex : 0);
   let activeRow = null;
   rows.forEach((row, idx) => {
     const isActive = idx === selectedMoveIndex;
@@ -243,12 +245,78 @@ function updateActiveMoveRow(opts) {
     row.setAttribute("tabindex", idx === focusIdx ? "0" : "-1");
     if (isActive) activeRow = row;
   });
-  if (activeRow) {
-    scrollMoveRowIntoListView(container, activeRow);
-    if (opts && opts.focusRow && typeof activeRow.focus === "function") {
-      activeRow.focus();
-    }
+  const scrollTargetRow = activeRow || rows[focusIdx] || null;
+  if (scrollTargetRow) {
+    scrollMoveRowIntoListView(container, scrollTargetRow);
   }
+  if (activeRow && opts && opts.focusRow && typeof activeRow.focus === "function") {
+    activeRow.focus();
+  }
+}
+
+function canFrameCurrentGame() {
+  return (
+    flatMoves.length > 0 &&
+    (!precomputedGame || precomputedGame.desyncedAt < 0) &&
+    (typeof Chess === "undefined" || Boolean(precomputedGame))
+  );
+}
+
+function isMobileViewerViewport() {
+  if (
+    typeof window === "undefined" ||
+    !Number.isFinite(window.innerWidth) ||
+    !Number.isFinite(window.innerHeight)
+  ) {
+    return false;
+  }
+  return window.innerWidth <= 900 || (window.innerWidth <= 1024 && window.innerHeight <= 520);
+}
+
+function getPreferredScrollBehavior() {
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    const mql = window.matchMedia("(prefers-reduced-motion: reduce)");
+    if (mql && mql.matches) return "auto";
+  }
+  return "smooth";
+}
+
+function frameViewerStageOnMobile() {
+  if (!isMobileViewerViewport() || typeof window.scrollTo !== "function") {
+    return;
+  }
+  const stage = el("viewerStage");
+  if (!stage || typeof stage.getBoundingClientRect !== "function") return;
+  const stageRect = stage.getBoundingClientRect();
+  if (!stageRect || !(stageRect.height > 0)) return;
+
+  const vh = window.innerHeight;
+  const margin = 8;
+  const currentScrollY = Number.isFinite(window.scrollY)
+    ? window.scrollY
+    : (window.pageYOffset || 0);
+
+  if (stageRect.top >= 0 && stageRect.bottom <= vh) {
+    return;
+  }
+
+  const behavior = getPreferredScrollBehavior();
+  const selectEl = el("gamesSelect");
+  const selectRect = selectEl && typeof selectEl.getBoundingClientRect === "function"
+    ? selectEl.getBoundingClientRect()
+    : null;
+  if (
+    selectRect &&
+    selectRect.height > 0 &&
+    stageRect.bottom - selectRect.top + margin * 2 <= vh
+  ) {
+    const targetY = Math.max(0, currentScrollY + selectRect.top - margin);
+    window.scrollTo({ top: targetY, behavior });
+    return;
+  }
+
+  const targetY = Math.max(0, currentScrollY + stageRect.top - margin);
+  window.scrollTo({ top: targetY, behavior });
 }
 
 function renderGameStatsCard() {
@@ -314,7 +382,10 @@ function renderGameStatsCard() {
       const moveNo = mv.moveNumber || Math.floor(mv.index / 2) + 1;
       const prefix = mv.color === "w" ? `${moveNo}.` : `${moveNo}…`;
       btn.textContent = `${prefix} ${mv.san} (${fmtSeconds(mv.duration)})`;
-      btn.addEventListener("click", () => setSelectedMoveIndex(mv.index));
+      btn.addEventListener("click", () => {
+        setSelectedMoveIndex(mv.index);
+        frameViewerStageOnMobile();
+      });
       longestWrap.appendChild(btn);
       metrics.appendChild(longestWrap);
     }
@@ -364,20 +435,24 @@ function updateMoveNavigation() {
 
 function scrollMoveRowIntoListView(container, row) {
   if (!container || !row) return;
+  const containerHeight = container.clientHeight || 0;
+  if (containerHeight <= 0) return;
   const containerRect = container.getBoundingClientRect();
   const rowRect = row.getBoundingClientRect();
-  const rowTop = rowRect.top - containerRect.top + container.scrollTop;
+  const currentScrollTop = container.scrollTop || 0;
+  const rowTop = rowRect.top - containerRect.top + currentScrollTop;
   const rowBottom = rowTop + rowRect.height;
-  const viewTop = container.scrollTop;
-  const viewBottom = viewTop + container.clientHeight;
+  const pad = Math.min(rowRect.height * 0.75, containerHeight * 0.2);
+  const viewTop = currentScrollTop;
+  const viewBottom = viewTop + containerHeight;
 
-  if (rowTop < viewTop) {
-    container.scrollTop = rowTop;
+  if (rowTop - pad < viewTop) {
+    container.scrollTop = Math.max(0, rowTop - pad);
     return;
   }
 
-  if (rowBottom > viewBottom) {
-    container.scrollTop = rowBottom - container.clientHeight;
+  if (rowBottom + pad > viewBottom) {
+    container.scrollTop = rowBottom + pad - containerHeight;
   }
 }
 
@@ -740,6 +815,8 @@ async function loadArchivesForUser(username) {
         `Loaded ${allLoadedGames.length} games before hitting Chess.com rate limit (429).`,
         true
       );
+    } else if (canFrameCurrentGame()) {
+      frameViewerStageOnMobile();
     }
   } catch (err) {
     if (generation !== sessionGeneration) return;
@@ -788,6 +865,9 @@ async function loadOlderArchive() {
       preserveCurrent: !foundPending,
       allowDeepLinkSelect: foundPending,
     });
+    if (foundPending && canFrameCurrentGame()) {
+      frameViewerStageOnMobile();
+    }
   } catch (err) {
     if (generation !== sessionGeneration) return;
     const msg = err instanceof Error ? err.message : String(err);
@@ -850,8 +930,13 @@ function onGameSelectChange(opts) {
     );
   } else if (typeof Chess !== "undefined" && !precomputedGame) {
     setStatusMessage(el("status"), "Board replay unavailable (invalid starting FEN).", false);
-  } else if (!options.preserveUrlGameParam) {
-    updateArchiveStatusText();
+  } else {
+    if (!options.preserveUrlGameParam) {
+      updateArchiveStatusText();
+    }
+    if (options.isManual && canFrameCurrentGame()) {
+      frameViewerStageOnMobile();
+    }
   }
 }
 
@@ -956,5 +1041,6 @@ if (typeof module !== "undefined" && module.exports) {
     formatGameSelectDate,
     precomputeGamePositions,
     isTextEditableTarget,
+    isShowAfterMoveEnabled,
   };
 }
