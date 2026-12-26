@@ -59,7 +59,6 @@ let holidayGeneration = 0;
 const holidayYearCache = new Map(); // "${countryCode}:${year}" -> validated live Nager.Date entries
 const holidayFallbackCache = new Map(); // "${countryCode}:${year}" -> { entries, createdAt } (offline calendar)
 const holidayInflight = new Map(); // "${countryCode}:${year}" -> Promise<{entries, usedFallback}>
-const holidayFailedYears = new Set(); // "${countryCode}:${year}" whose last fetch failed (no data)
 let dayIntervalsMemo = null; // { games, username, days, years } for the last buildDayIntervals call
 
 const archiveFetch = createCachedArchiveFetch((u) => fetch(u));
@@ -166,6 +165,7 @@ function sanitizeHolidayEntries(data) {
       types: Array.isArray(entry.types) ? entry.types.filter((t) => typeof t === "string") : null,
     });
   }
+  if (data.length > 0 && out.length === 0) return null;
   return out;
 }
 
@@ -326,16 +326,13 @@ async function fetchHolidayYearEntries(countryCode, year) {
       }
       writeCachedHolidayYear(countryCode, year, entries);
       holidayFallbackCache.delete(cacheKey);
-      holidayFailedYears.delete(cacheKey);
       return { entries, usedFallback: false };
     } catch (err) {
       if (countryCode === "CH") {
         const entries = computeSwissHolidaysFallback(year);
         holidayFallbackCache.set(cacheKey, { entries, createdAt: Date.now() });
-        holidayFailedYears.delete(cacheKey);
         return { entries, usedFallback: true };
       }
-      holidayFailedYears.add(cacheKey);
       throw err;
     } finally {
       holidayInflight.delete(cacheKey);
@@ -521,10 +518,6 @@ function attachTooltipEvents(target, tip, tipText) {
   target.addEventListener("mouseleave", () => {
     if (document.activeElement !== target) hideTooltip(tip);
   });
-  // WCAG 1.4.13: tooltips must be dismissible without moving focus.
-  target.addEventListener("keydown", (e) => {
-    if (e && e.key === "Escape") hideTooltip(tip);
-  });
 }
 
 // Memoized wrapper: renderChart and the holiday loader share one buildDayIntervals pass per games array.
@@ -685,6 +678,11 @@ async function ensureHolidaysForActiveGames(opts) {
     : [new Date().getFullYear()];
   const effectiveYears = years.length > 0 ? years : [new Date().getFullYear()];
   const missingYears = effectiveYears.filter((yr) => !getHolidayYearRecord(region.countryCode, yr));
+  const hadExpiredFallback = effectiveYears.some((yr) => {
+    if (readCachedHolidayYear(region.countryCode, yr)) return false;
+    const fb = holidayFallbackCache.get(holidayCacheKey(region.countryCode, yr));
+    return Boolean(fb && Date.now() - fb.createdAt >= HOLIDAY_FALLBACK_RETRY_MS);
+  });
 
   if (missingYears.length > 0) {
     updateHolidayLegend("loading");
@@ -728,7 +726,7 @@ async function ensureHolidaysForActiveGames(opts) {
     );
   }
 
-  if (canRender() && (options.rerender || missingYears.length > 0)) {
+  if (canRender() && (options.rerender || missingYears.length > 0 || hadExpiredFallback)) {
     renderChart(sessionGames, sessionUsername);
   }
 }
@@ -761,20 +759,22 @@ function handleFallbackDialogKeydown(e) {
 function openSettingsDialog() {
   const dialog = el("settingsDialog");
   if (!dialog) return;
-  settingsReturnFocus = document.activeElement || null;
-  if (typeof dialog.showModal === "function") {
-    if (!dialog.open) dialog.showModal();
-  } else {
-    // Fallback for browsers without <dialog>: emulate modal semantics, focus, and Escape handling.
-    dialog.open = true;
-    dialog.style.display = "block";
-    dialog.setAttribute("role", "dialog");
-    dialog.setAttribute("aria-modal", "true");
-    if (typeof document.addEventListener === "function") {
-      document.addEventListener("keydown", handleFallbackDialogKeydown);
+  if (!dialog.open) {
+    settingsReturnFocus = document.activeElement || null;
+    if (typeof dialog.showModal === "function") {
+      dialog.showModal();
+    } else {
+      // Fallback for browsers without <dialog>: emulate modal semantics, focus, and Escape handling.
+      dialog.open = true;
+      dialog.style.display = "block";
+      dialog.setAttribute("role", "dialog");
+      dialog.setAttribute("aria-modal", "true");
+      if (typeof document.addEventListener === "function") {
+        document.addEventListener("keydown", handleFallbackDialogKeydown);
+      }
+      const select = el("holidayCountrySelect");
+      if (select && typeof select.focus === "function") select.focus();
     }
-    const select = el("holidayCountrySelect");
-    if (select && typeof select.focus === "function") select.focus();
   }
   const announce = el("holidayAnnounce");
   if (announce) announce.textContent = "";
@@ -861,6 +861,13 @@ function initSettingsUI() {
       if (isBackdropClick(dialog, e)) {
         closeSettingsDialog();
       }
+    });
+  }
+
+  // WCAG 1.4.13: dismiss hover- or focus-triggered tooltips on Escape without moving pointer/focus.
+  if (typeof document.addEventListener === "function") {
+    document.addEventListener("keydown", (e) => {
+      if (e && e.key === "Escape") hideTooltip(el("todTooltip"));
     });
   }
 }

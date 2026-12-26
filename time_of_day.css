@@ -85,7 +85,7 @@
 .tod-block:hover, .tod-move:hover { filter: brightness(1.18); z-index: 2; }
 .tod-visually-hidden {
   position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px;
-  overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+  overflow: hidden; clip: rect(0, 0, 0, 0); clip-path: inset(50%); white-space: nowrap; border: 0;
 }
 .tod-block:focus-visible, .tod-move:focus-visible, .tod-row-holiday .tod-label:focus-visible {
   outline: 2px solid #111; outline-offset: 2px; z-index: 2;
