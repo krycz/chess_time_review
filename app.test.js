@@ -485,7 +485,12 @@ describe("app.js precomputeGamePositions, input checks, and session error handli
     const rows = el("movesList").querySelectorAll(".move-row");
     expect(rows).toHaveLength(4);
     rows.forEach((row, idx) => {
-      row._rect = { top: 400 + idx * 50, bottom: 450 + idx * 50, height: 50, width: 340 };
+      row.getBoundingClientRect = () => ({
+        top: 400 + idx * 50 - el("movesList").scrollTop,
+        bottom: 450 + idx * 50 - el("movesList").scrollTop,
+        height: 50,
+        width: 340,
+      });
     });
 
     // At initial selectedMoveIndex = 0 (1. e4), pre-move board still has White pawn on e2 and empty e4
@@ -510,5 +515,90 @@ describe("app.js precomputeGamePositions, input checks, and session error handli
     expect(rows[3].attributes.tabindex).toBe("0");
     expect(rows[0].attributes.tabindex).toBe("-1");
     expect(el("movesList").scrollTop).toBeGreaterThan(0);
+
+    // Toggling showAfterMoveCheckbox ON at boundary index 4 clamps selectedMoveIndex to 3 (final ply in after-move mode)
+    el("showAfterMoveCheckbox").checked = true;
+    expect(context.isShowAfterMoveEnabled()).toBe(true);
+    el("showAfterMoveCheckbox").trigger("change");
+    expect(vm.runInContext("selectedMoveIndex", context)).toBe(3);
+
+    // Stepping backward to start position (-1 in after-move mode) scrolls move list back to top (0)
+    el("firstMoveBtn").trigger("click");
+    expect(vm.runInContext("selectedMoveIndex", context)).toBe(-1);
+    expect(el("movesList").scrollTop).toBe(0);
+
+    // Toggling showAfterMoveCheckbox OFF at boundary index -1 clamps selectedMoveIndex back to 0
+    el("showAfterMoveCheckbox").checked = false;
+    el("showAfterMoveCheckbox").trigger("change");
+    expect(vm.runInContext("selectedMoveIndex", context)).toBe(0);
+
+    // Combined gamesSelect + viewerStage framing when viewport is tall enough (e.g. 390x720), respecting prefers-reduced-motion
+    scrollTo.mockClear();
+    context.window.innerWidth = 390;
+    context.window.innerHeight = 720;
+    context.window.matchMedia = jest.fn(() => ({ matches: true }));
+    el("gamesSelect")._rect = { top: 120, bottom: 152, height: 32, width: 370 };
+    el("viewerStage")._rect = { top: 160, bottom: 800, height: 640, width: 370 };
+    // Trigger via longest-move button inside #gameStatsCard
+    const longestBtns = [];
+    const findLongestBtns = (node) => {
+      if (!node) return;
+      if (node.className === "longest-move-btn") longestBtns.push(node);
+      (node.children || []).forEach(findLongestBtns);
+    };
+    findLongestBtns(el("gameStatsCard"));
+    expect(longestBtns.length).toBeGreaterThan(0);
+    longestBtns[0].trigger("click");
+    expect(scrollTo).toHaveBeenCalledWith({ top: 112, behavior: "auto" });
+
+    // No-op when viewerStage already fits inside viewport
+    scrollTo.mockClear();
+    el("viewerStage")._rect = { top: 40, bottom: 680, height: 640, width: 370 };
+    el("gamesSelect").trigger("change");
+    expect(scrollTo).not.toHaveBeenCalled();
+
+    // Large landscape phone (932x430) still frames viewerStage, whereas desktop (1100x800) does not
+    scrollTo.mockClear();
+    context.window.innerWidth = 932;
+    context.window.innerHeight = 430;
+    el("viewerStage")._rect = { top: 130, bottom: 544, height: 414, width: 912 };
+    el("gamesSelect").trigger("change");
+    expect(scrollTo).toHaveBeenCalledWith({ top: 122, behavior: "auto" });
+
+    scrollTo.mockClear();
+    context.window.innerWidth = 1100;
+    context.window.innerHeight = 800;
+    el("viewerStage")._rect = { top: 200, bottom: 900, height: 700, width: 1050 };
+    el("gamesSelect").trigger("change");
+    expect(scrollTo).not.toHaveBeenCalled();
+
+    // loadOlderArchive does NOT frame viewerStage when pending deep-link game has invalid/desynced PGN
+    scrollTo.mockClear();
+    context.window.innerWidth = 375;
+    context.window.innerHeight = 667;
+    el("viewerStage")._rect = { top: 180, bottom: 820, height: 640, width: 355 };
+    vm.runInContext(
+      'sessionArchives = ["https://api.chess.com/pub/player/alice/games/2026/07", "https://api.chess.com/pub/player/alice/games/2026/08"]; sessionArchivesLoaded = 1; pendingDeepLinkGameId = "live/999";',
+      context
+    );
+    context.fetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        games: [
+          {
+            time_class: "blitz",
+            end_time: 1690000000,
+            url: "https://www.chess.com/game/live/999",
+            white: { username: "alice", result: "win" },
+            black: { username: "bob", result: "resigned" },
+            pgn: '[TimeControl "180"]\n\n1. e4 {[%clk 0:02:58]} Qxh8 {[%clk 0:02:55]} 1-0',
+          },
+        ],
+      }),
+    });
+    await context.loadOlderArchive();
+    expect(el("status").textContent).toContain("Board replay stopped at ply 2");
+    expect(scrollTo).not.toHaveBeenCalled();
   });
 });

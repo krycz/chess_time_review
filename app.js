@@ -254,14 +254,35 @@ function updateActiveMoveRow(opts) {
   }
 }
 
-function frameViewerStageOnMobile() {
+function canFrameCurrentGame() {
+  return (
+    flatMoves.length > 0 &&
+    (!precomputedGame || precomputedGame.desyncedAt < 0) &&
+    (typeof Chess === "undefined" || Boolean(precomputedGame))
+  );
+}
+
+function isMobileViewerViewport() {
   if (
     typeof window === "undefined" ||
     !Number.isFinite(window.innerWidth) ||
-    !Number.isFinite(window.innerHeight) ||
-    window.innerWidth > 900 ||
-    typeof window.scrollTo !== "function"
+    !Number.isFinite(window.innerHeight)
   ) {
+    return false;
+  }
+  return window.innerWidth <= 900 || (window.innerWidth <= 1024 && window.innerHeight <= 520);
+}
+
+function getPreferredScrollBehavior() {
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    const mql = window.matchMedia("(prefers-reduced-motion: reduce)");
+    if (mql && mql.matches) return "auto";
+  }
+  return "smooth";
+}
+
+function frameViewerStageOnMobile() {
+  if (!isMobileViewerViewport() || typeof window.scrollTo !== "function") {
     return;
   }
   const stage = el("viewerStage");
@@ -279,6 +300,7 @@ function frameViewerStageOnMobile() {
     return;
   }
 
+  const behavior = getPreferredScrollBehavior();
   const selectEl = el("gamesSelect");
   const selectRect = selectEl && typeof selectEl.getBoundingClientRect === "function"
     ? selectEl.getBoundingClientRect()
@@ -289,12 +311,12 @@ function frameViewerStageOnMobile() {
     stageRect.bottom - selectRect.top + margin * 2 <= vh
   ) {
     const targetY = Math.max(0, currentScrollY + selectRect.top - margin);
-    window.scrollTo({ top: targetY, behavior: "smooth" });
+    window.scrollTo({ top: targetY, behavior });
     return;
   }
 
   const targetY = Math.max(0, currentScrollY + stageRect.top - margin);
-  window.scrollTo({ top: targetY, behavior: "smooth" });
+  window.scrollTo({ top: targetY, behavior });
 }
 
 function renderGameStatsCard() {
@@ -793,11 +815,7 @@ async function loadArchivesForUser(username) {
         `Loaded ${allLoadedGames.length} games before hitting Chess.com rate limit (429).`,
         true
       );
-    } else if (
-      flatMoves.length > 0 &&
-      (!precomputedGame || precomputedGame.desyncedAt < 0) &&
-      (typeof Chess === "undefined" || precomputedGame)
-    ) {
+    } else if (canFrameCurrentGame()) {
       frameViewerStageOnMobile();
     }
   } catch (err) {
@@ -847,7 +865,7 @@ async function loadOlderArchive() {
       preserveCurrent: !foundPending,
       allowDeepLinkSelect: foundPending,
     });
-    if (foundPending && flatMoves.length > 0) {
+    if (foundPending && canFrameCurrentGame()) {
       frameViewerStageOnMobile();
     }
   } catch (err) {
@@ -916,7 +934,7 @@ function onGameSelectChange(opts) {
     if (!options.preserveUrlGameParam) {
       updateArchiveStatusText();
     }
-    if (options.isManual) {
+    if (options.isManual && canFrameCurrentGame()) {
       frameViewerStageOnMobile();
     }
   }
