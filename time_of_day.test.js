@@ -6,7 +6,19 @@ const { execFileSync } = require("child_process");
 const utils = require("./utils.js");
 const source = fs.readFileSync(path.join(__dirname, "time_of_day.js"), "utf8");
 
-function setupChart() {
+function makeStorage() {
+  const store = new Map();
+  return {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)); },
+    removeItem: (k) => { store.delete(k); },
+    get length() { return store.size; },
+    key: (i) => Array.from(store.keys())[i] || null,
+  };
+}
+
+function setupChart(overrides) {
+  const opts = overrides || {};
   class Element {
     constructor(tagName) {
       this.tagName = (tagName || "div").toLowerCase();
@@ -14,9 +26,18 @@ function setupChart() {
       this.style = {};
       this.attributes = {};
       this.listeners = {};
+      this.value = "";
+      this.textContent = "";
+      this.open = false;
       this.classList = {
-        add: () => {},
-        toggle: () => {},
+        classes: new Set(),
+        add: (cls) => { this.classList.classes.add(cls); },
+        toggle: (cls, force) => {
+          const shouldHave = force !== undefined ? Boolean(force) : !this.classList.classes.has(cls);
+          if (shouldHave) this.classList.classes.add(cls);
+          else this.classList.classes.delete(cls);
+        },
+        contains: (cls) => this.classList.classes.has(cls),
       };
     }
     set innerHTML(value) {
@@ -46,13 +67,26 @@ function setupChart() {
     createElement: (tag) => new Element(tag),
     querySelectorAll: () => [],
     activeElement: null,
+    listeners: {},
+    addEventListener(name, cb) {
+      if (!this.listeners[name]) this.listeners[name] = [];
+      this.listeners[name].push(cb);
+    },
+    removeEventListener(name, cb) {
+      if (!this.listeners[name]) return;
+      this.listeners[name] = this.listeners[name].filter((fn) => fn !== cb);
+    },
   };
   const el = (id) => elements[id] || (elements[id] = new Element("div"));
+  const localStorage = opts.localStorage || makeStorage();
+  const sessionStorage = opts.sessionStorage || makeStorage();
   const context = {
     ...utils,
     document,
     el,
-    fetch: () => Promise.resolve({ ok: true, status: 200, json: async () => ({}) }),
+    localStorage,
+    sessionStorage,
+    fetch: opts.fetch || (() => Promise.resolve({ ok: true, status: 200, json: async () => ({}) })),
     URLSearchParams,
     window: { location: { search: "" }, innerWidth: 1000, innerHeight: 800 },
     isBotGame: () => false,
@@ -60,9 +94,10 @@ function setupChart() {
     parseTimeControl: () => ({}),
     parseMovesWithClocks: () => [],
     computeDurations: () => [{ color: "w", duration: 1800 }],
+    ...(opts.extraContext || {}),
   };
   vm.runInNewContext(source, context);
-  return { context, document, el };
+  return { context, document, el, localStorage, sessionStorage };
 }
 
 test("timeline markers render as accessible <a> links when linkable and role=img when non-linkable", () => {
@@ -137,6 +172,140 @@ test("non-linkable markers fall back to focusable role=img and fmtTod formats 24
   expect(context.fmtTod(0, false)).toBe("00:00");
 });
 
+test("distinguishes weekdays vs. weekends on rows and bullet, blitz, and rapid classes on markers", () => {
+  const { context, el } = setupChart();
+  // 2026-01-15 is Thursday (weekday), 2026-01-17 is Saturday (weekend), 2026-01-18 is Sunday (weekend)
+  const thu = new Date(2026, 0, 15, 9, 0).getTime() / 1000;
+  const sat = new Date(2026, 0, 17, 14, 0).getTime() / 1000;
+  const sun = new Date(2026, 0, 18, 18, 0).getTime() / 1000;
+
+  context.renderChart([
+    { start_time: thu, end_time: thu + 180, time_class: "bullet", id: "1" },
+    { start_time: thu + 600, end_time: thu + 1200, time_class: "blitz", id: "2" },
+    { start_time: sat, end_time: sat + 1800, time_class: "rapid", id: "3" },
+    { start_time: sun, end_time: sun + 900, time_class: "standard", id: "4" },
+  ], "Alice");
+
+  // children[0] is axis; rows are sorted newest-first: Sun (1), Sat (2), Thu (3)
+  const rows = el("todChart").children.slice(1);
+  expect(rows).toHaveLength(3);
+  expect(rows[0].className).toBe("tod-row tod-row-weekend");
+  expect(rows[1].className).toBe("tod-row tod-row-weekend");
+  expect(rows[2].className).toBe("tod-row tod-row-weekday");
+
+  expect(rows[0].children[1].children[0].className).toBe("tod-block");
+  expect(rows[1].children[1].children[0].className).toBe("tod-block tod-block-rapid");
+  expect(rows[2].children[1].children[0].className).toBe("tod-block tod-block-bullet");
+  expect(rows[2].children[1].children[1].className).toBe("tod-block tod-block-blitz");
+});
+
+test("settings dialog loads Swiss canton Zurich (CH-ZH) public holidays and highlights matching days", async () => {
+  const swissPayload2026 = [
+    { date: "2026-01-01", localName: "Neujahr", name: "New Year's Day", global: true, counties: null, types: ["Public"] },
+    { date: "2026-01-02", localName: "Berchtoldstag", name: "St. Berchtold's Day", global: false, counties: ["CH-BE", "CH-VD"], types: ["Public"] },
+    { date: "2026-05-01", localName: "Tag der Arbeit", name: "Labour Day", global: false, counties: ["CH-ZH", "CH-BS"], types: ["Public"] },
+    { date: "2026-05-14", localName: "Auffahrt", name: "Ascension Day", global: true, counties: null, types: ["Public"] },
+    { date: "2026-06-04", localName: "Fronleichnam", name: "Corpus Christi", global: false, counties: ["CH-LU", "CH-ZG"], types: ["Public"] },
+    { date: "2026-09-20", localName: "Eidgenössischer Dank-, Buss- und Bettag", name: "Federal Day of Thanksgiving", global: false, counties: ["CH-ZH"], types: ["Observance"] },
+    { date: "2026-12-26", localName: "Stephanstag", name: "St. Stephen's Day", global: false, counties: ["CH-ZH"], types: ["Public"] },
+  ];
+  const fetchMock = jest.fn(async (url) => {
+    if (url === "https://date.nager.at/api/v3/PublicHolidays/2026/CH") {
+      return { ok: true, status: 200, json: async () => swissPayload2026 };
+    }
+    throw new Error("Unexpected URL: " + url);
+  });
+
+  const { context, el, localStorage } = setupChart({ fetch: fetchMock });
+
+  // Verify dropdown includes Swiss canton Zurich and major countries
+  const optionValues = el("holidayCountrySelect").children.map((o) => o.value);
+  expect(optionValues).toEqual(expect.arrayContaining(["", "CH-ZH", "CH", "US", "DE", "FR", "GB-ENG", "JP"]));
+
+  // Open & close settings dialog
+  el("settingsBtn").listeners.click();
+  expect(el("settingsDialog").open).toBe(true);
+  el("closeSettingsBtn").listeners.click();
+  expect(el("settingsDialog").open).toBe(false);
+  el("settingsBtn").listeners.click();
+  el("settingsDialog").listeners.click({ target: el("settingsDialog") });
+  expect(el("settingsDialog").open).toBe(false);
+
+  // Populate active session games across Zurich holidays, a non-Zurich cantonal holiday, and an observance
+  const tsLocal = (y, m, d) => new Date(y, m - 1, d, 11, 0).getTime() / 1000;
+  const games = [
+    { start_time: tsLocal(2026, 5, 1), end_time: tsLocal(2026, 5, 1) + 600, time_class: "blitz", id: "may1" }, // Fri Labour Day (CH-ZH)
+    { start_time: tsLocal(2026, 5, 14), end_time: tsLocal(2026, 5, 14) + 600, time_class: "rapid", id: "may14" }, // Thu Ascension (global)
+    { start_time: tsLocal(2026, 6, 4), end_time: tsLocal(2026, 6, 4) + 600, time_class: "blitz", id: "jun4" }, // Thu Corpus Christi (NOT CH-ZH)
+    { start_time: tsLocal(2026, 9, 20), end_time: tsLocal(2026, 9, 20) + 600, time_class: "bullet", id: "sep20" }, // Sun Bettag (Observance only)
+    { start_time: tsLocal(2026, 12, 26), end_time: tsLocal(2026, 12, 26) + 600, time_class: "blitz", id: "dec26" }, // Sat Stephanstag (CH-ZH)
+  ];
+  context.renderChart(games, "Alice");
+
+  // Initially holidays are off
+  expect(el("holidayLegendItem").style.display).toBe("none");
+
+  // Select CH-ZH in settings
+  await context.setHolidayRegion("CH-ZH");
+  expect(localStorage.getItem("chess_time_tod_holiday_region")).toBe("CH-ZH");
+  expect(el("holidayLegendItem").style.display).toBe("");
+  expect(el("holidayLegendLabel").textContent).toBe("Public holiday (Zurich)");
+  expect(el("holidayStatus").textContent).toBe(
+    "Loaded 4 public holidays for Switzerland — Canton Zurich (2026)."
+  );
+
+  // Re-render games and inspect row classes (newest-first: Dec 26, Sep 20, Jun 4, May 14, May 1)
+  context.renderChart(games, "Alice");
+  const rows = el("todChart").children.slice(1);
+  expect(rows).toHaveLength(5);
+
+  expect(rows[0].className).toBe("tod-row tod-row-weekend tod-row-holiday"); // Sat Dec 26 Stephanstag
+  expect(rows[0].children[0].attributes.title).toBeUndefined(); // custom tooltip only, no duplicate native title
+  expect(rows[0].children[0].attributes.role).toBe("note");
+  expect(rows[0].children[0].children[0].className).toBe("tod-visually-hidden");
+  expect(rows[0].children[0].children[0].textContent).toBe(" — Public holiday: St. Stephen's Day (Stephanstag)");
+
+  expect(rows[1].className).toBe("tod-row tod-row-weekend"); // Sun Sep 20 (Observance only, not Public)
+  expect(rows[2].className).toBe("tod-row tod-row-weekday"); // Thu Jun 4 Corpus Christi (not in CH-ZH)
+  expect(rows[3].className).toBe("tod-row tod-row-weekday tod-row-holiday"); // Thu May 14 Auffahrt
+  expect(rows[4].className).toBe("tod-row tod-row-weekday tod-row-holiday"); // Fri May 1 Tag der Arbeit
+
+  // Hovering holiday date label opens tooltip with holiday name
+  rows[3].children[0].listeners.mousemove({ clientX: 40, clientY: 50 });
+  expect(el("todTooltip").textContent).toContain("Public holiday: Ascension Day (Auffahrt)");
+
+  // Turning holidays back off removes holiday highlighting and clears storage
+  await context.setHolidayRegion("");
+  expect(localStorage.getItem("chess_time_tod_holiday_region")).toBeNull();
+  expect(el("holidayLegendItem").style.display).toBe("none");
+  context.renderChart(games, "Alice");
+  expect(el("todChart").children[1].className).toBe("tod-row tod-row-weekend");
+});
+
+test("falls back to built-in Swiss/Zurich calendar when offline and surfaces error for unavailable other countries", async () => {
+  const failingFetch = jest.fn(async () => ({ ok: false, status: 503 }));
+  const { context, el } = setupChart({ fetch: failingFetch });
+
+  await context.setHolidayRegion("CH-ZH");
+  expect(el("holidayStatus").textContent).toContain("Loaded 9 public holidays for Switzerland — Canton Zurich");
+  expect(el("holidayStatus").textContent).toContain("(offline calendar)");
+
+  const goodFriday2026 = new Date(2026, 3, 3, 15, 0).getTime() / 1000;
+  context.renderChart([
+    { start_time: goodFriday2026, end_time: goodFriday2026 + 600, time_class: "rapid", id: "gf" },
+  ], "Alice");
+  const row = el("todChart").children[1];
+  expect(row.className).toBe("tod-row tod-row-weekday tod-row-holiday");
+  expect(row.children[0].attributes["data-holiday"]).toBe("Good Friday (Karfreitag)");
+
+  // Non-Swiss country surfaces error cleanly without throwing
+  await context.setHolidayRegion("US");
+  expect(el("holidayStatus").textContent).toBe("Could not load public holidays for United States.");
+  expect(el("holidayStatus").classList.contains("error")).toBe(true);
+  // Legend is hidden when nothing could be loaded for the selected region
+  expect(el("holidayLegendItem").style.display).toBe("none");
+});
+
 test("timeline uses local wall time across daylight-saving transitions and midnight", () => {
   const script = `
     const fs = require("fs");
@@ -144,6 +313,7 @@ test("timeline uses local wall time across daylight-saving transitions and midni
     const vm = require("vm");
     const utils = require(${JSON.stringify(path.join(__dirname, "utils.js"))});
     const source = fs.readFileSync(${JSON.stringify(path.join(__dirname, "time_of_day.js"))}, "utf8");
+    const makeStorage = ${makeStorage.toString()};
     const setupChart = ${setupChart.toString()};
     const { context, el } = setupChart();
     const ts = (s) => Date.parse(s) / 1000;
@@ -187,48 +357,315 @@ test("timeline uses local wall time across daylight-saving transitions and midni
   }
 });
 
-test("ongoing daily games decode remaining clocks, render with ongoing style, and link directly to Chess.com", () => {
-  const elements = {};
-  class Element {
-    constructor(tagName) {
-      this.tagName = (tagName || "div").toLowerCase();
-      this.children = [];
-      this.style = {};
-      this.attributes = {};
-      this.listeners = {};
-      this.classList = { add: () => {}, toggle: () => {} };
-    }
-    set innerHTML(value) {
-      this.children = value ? [new Element("div"), new Element("div")] : [];
-    }
-    get lastChild() {
-      return this.children[this.children.length - 1];
-    }
-    appendChild(child) {
-      this.children.push(child);
-    }
-    setAttribute(name, value) {
-      this.attributes[name] = value;
-    }
-    addEventListener(name, callback) {
-      this.listeners[name] = callback;
-    }
-    getBoundingClientRect() {
-      return { left: 100, bottom: 200, width: 80, height: 24 };
-    }
-    focus() {}
-  }
-  const el = (id) => elements[id] || (elements[id] = new Element("div"));
-  const context = {
-    ...utils,
-    document: { createElement: (tag) => new Element(tag), querySelectorAll: () => [], activeElement: null },
-    el,
-    fetch: () => Promise.resolve({ ok: true, status: 200, json: async () => ({}) }),
-    URLSearchParams,
-    window: { location: { search: "" }, innerWidth: 1000, innerHeight: 800 },
-  };
-  vm.runInNewContext(source, context);
+function runIn(context, code) {
+  return vm.runInContext(code, context);
+}
 
+function okJson(payload) {
+  return { ok: true, status: 200, json: async () => payload };
+}
+
+const tsLocal = (y, m, d, h = 11) => new Date(y, m - 1, d, h, 0).getTime() / 1000;
+
+test("offline Swiss fallback is cached separately, keeps its offline note, and retries the live API after backoff", async () => {
+  let online = false;
+  const livePayload = [
+    { date: "2026-01-01", name: "New Year's Day", localName: "Neujahr", global: true, counties: null, types: ["Public"] },
+  ];
+  const fetchMock = jest.fn(async () => (online ? okJson(livePayload) : { ok: false, status: 503 }));
+  const { context, el, sessionStorage } = setupChart({ fetch: fetchMock });
+
+  await context.setHolidayRegion("CH-ZH");
+  expect(el("holidayStatus").textContent).toContain("(offline calendar)");
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+
+  // Switching within Switzerland reuses the fallback without hitting the network and still flags it as offline
+  await context.setHolidayRegion("CH");
+  expect(el("holidayStatus").textContent).toContain("(offline calendar)");
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  // Fallback data is never persisted as if it were live API data
+  expect(sessionStorage.length).toBe(0);
+
+  // After the retry backoff, the live API is tried again and replaces the fallback
+  online = true;
+  runIn(context, "holidayFallbackCache.forEach((v) => { v.createdAt -= HOLIDAY_FALLBACK_RETRY_MS + 1; });");
+  await context.setHolidayRegion("CH-ZH");
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(el("holidayStatus").textContent).toBe("Loaded 1 public holiday for Switzerland — Canton Zurich (2026).");
+  expect(sessionStorage.getItem("chess_time_holidays:v1:CH:2026")).not.toBeNull();
+});
+
+test("holiday requests time out via AbortController so a hung request cannot wedge the loader", async () => {
+  jest.useFakeTimers();
+  try {
+    const fetchMock = jest.fn((url, init) => new Promise((_resolve, reject) => {
+      init.signal.addEventListener("abort", () => reject(new Error("aborted")));
+    }));
+    const { context, el } = setupChart({
+      fetch: fetchMock,
+      extraContext: { AbortController, setTimeout, clearTimeout },
+    });
+    const pending = context.setHolidayRegion("US");
+    expect(el("holidayLegendLabel").textContent).toBe("Public holiday (US, loading…)");
+    jest.advanceTimersByTime(10000);
+    await pending;
+    expect(el("holidayStatus").textContent).toBe("Could not load public holidays for United States.");
+    expect(runIn(context, "holidayInflight.size")).toBe(0);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test("multi-year loads are concurrent, tolerate partial failure, and label non-contiguous years accurately", async () => {
+  const fetchMock = jest.fn(async (url) => {
+    if (url.endsWith("/2024/US")) return { ok: false, status: 500 };
+    if (url.endsWith("/2026/US")) {
+      return okJson([{ date: "2026-07-03", name: "Independence Day", localName: "Independence Day", global: true, counties: null, types: ["Public"] }]);
+    }
+    if (url.endsWith("/2022/US")) {
+      return okJson([{ date: "2022-12-26", name: "Christmas Day", localName: "Christmas Day", global: true, counties: null, types: ["Public"] }]);
+    }
+    throw new Error("Unexpected URL: " + url);
+  });
+  const { context, el } = setupChart({ fetch: fetchMock });
+  const games = [
+    { start_time: tsLocal(2022, 12, 26), end_time: tsLocal(2022, 12, 26) + 600, time_class: "blitz", id: "a" },
+    { start_time: tsLocal(2024, 7, 4), end_time: tsLocal(2024, 7, 4) + 600, time_class: "blitz", id: "b" },
+    { start_time: tsLocal(2026, 7, 3), end_time: tsLocal(2026, 7, 3) + 600, time_class: "blitz", id: "c" },
+  ];
+  runIn(context, "sessionUsername = 'Alice';");
+  context.__games = games;
+  runIn(context, "sessionGames = __games;");
+
+  await context.setHolidayRegion("US");
+  expect(fetchMock).toHaveBeenCalledTimes(3);
+  expect(el("holidayStatus").textContent).toBe(
+    "Loaded 2 public holidays for United States (2022, 2026). Could not load 2024."
+  );
+  // setHolidayRegion re-renders the active session automatically
+  const rows = el("todChart").children.slice(1);
+  expect(rows.map((r) => r.className.includes("tod-row-holiday"))).toEqual([true, false, true]);
+  expect(context.formatYearList([2023, 2024, 2025, 2027])).toBe("2023–2025, 2027");
+});
+
+test("switching to an uncached region clears the previous region's highlights immediately", async () => {
+  let releaseUs;
+  const fetchMock = jest.fn((url) => {
+    if (url.endsWith("/CH")) {
+      return Promise.resolve(okJson([{ date: "2026-08-01", name: "Swiss National Day", localName: "Bundesfeier", global: true, counties: null, types: ["Public"] }]));
+    }
+    return new Promise((resolve) => { releaseUs = () => resolve(okJson([])); });
+  });
+  const { context, el } = setupChart({ fetch: fetchMock });
+  context.__games = [{ start_time: tsLocal(2026, 8, 1), end_time: tsLocal(2026, 8, 1) + 600, time_class: "rapid", id: "x" }];
+  runIn(context, "sessionUsername = 'Alice'; sessionGames = __games;");
+
+  await context.setHolidayRegion("CH-ZH");
+  expect(el("todChart").children[1].className).toContain("tod-row-holiday");
+
+  const pending = context.setHolidayRegion("US");
+  expect(el("todChart").children[1].className).toBe("tod-row tod-row-weekend");
+  expect(el("holidayLegendLabel").textContent).toBe("Public holiday (US, loading…)");
+  releaseUs();
+  await pending;
+  expect(el("holidayLegendLabel").textContent).toBe("Public holiday (US)");
+  expect(el("holidayStatus").textContent).toBe("Loaded 0 public holidays for United States (2026).");
+});
+
+test("holiday cache: sessionStorage hits skip fetch, corrupt entries are evicted, malformed fields never throw, inflight is deduplicated", async () => {
+  const sessionStorage = makeStorage();
+  sessionStorage.setItem("chess_time_holidays:v1:DE:2026", JSON.stringify([
+    { date: "2026-10-03", name: 42, localName: "Tag der Deutschen Einheit", global: true, counties: null, types: ["Public"] },
+    { date: "bad-date", name: "Broken" },
+    null,
+  ]));
+  sessionStorage.setItem("chess_time_holidays:v1:FR:2026", "{not json");
+  const fetchMock = jest.fn(async () => okJson([
+    { date: "2026-07-14", name: "Bastille Day", localName: "Fête nationale", global: true, counties: null, types: ["Public"] },
+    { date: "2026-07-14", name: "Bastille", localName: "Bastille", global: true, counties: null, types: ["Public"] },
+  ]));
+  const { context, el } = setupChart({ fetch: fetchMock, sessionStorage });
+
+  await context.setHolidayRegion("DE");
+  expect(fetchMock).not.toHaveBeenCalled();
+  expect(el("holidayStatus").textContent).toBe("Loaded 1 public holiday for Germany (2026).");
+
+  const [a, b] = await Promise.all([
+    context.fetchHolidayYearEntries("FR", 2026),
+    context.fetchHolidayYearEntries("FR", 2026),
+  ]);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(a).toBe(b);
+  expect(JSON.parse(sessionStorage.getItem("chess_time_holidays:v1:FR:2026"))).toHaveLength(2);
+  // Distinct holiday names that are substrings of one another are both kept
+  const map = context.extractRegionHolidays(a.entries, context.getHolidayRegion("FR"));
+  expect(map.get("2026-07-14")).toBe("Bastille Day (Fête nationale) / Bastille");
+
+  // England & Wales also matches GB-WLS-only entries; Bank holidays count, missing types default to Public
+  const gb = context.extractRegionHolidays([
+    { date: "2026-03-01", name: "Wales-only", global: false, counties: ["GB-WLS"], types: ["Bank"] },
+    { date: "2026-03-17", name: "NI-only", global: false, counties: ["GB-NIR"] },
+  ], context.getHolidayRegion("GB-ENG"));
+  expect(Array.from(gb.keys())).toEqual(["2026-03-01"]);
+});
+
+test("tooltips dismiss on Escape and backdrop clicks inside the dialog box do not close settings", () => {
+  const { context, document, el } = setupChart();
+  context.renderChart([
+    { start_time: tsLocal(2026, 1, 15), end_time: tsLocal(2026, 1, 15) + 600, time_class: "blitz", id: "1" },
+  ], "Alice");
+  const marker = el("todChart").children[1].children[1].children[0];
+  marker.listeners.mousemove({ clientX: 10, clientY: 20 });
+  expect(el("todTooltip").style.display).toBe("block");
+  // Dismisses on Escape even when the marker is only hovered (not focused)
+  expect(document.activeElement).not.toBe(marker);
+  for (const fn of document.listeners.keydown || []) fn({ key: "Escape" });
+  expect(el("todTooltip").style.display).toBe("none");
+
+  const dialog = el("settingsDialog");
+  dialog.getBoundingClientRect = () => ({ left: 100, top: 100, right: 500, bottom: 400, width: 400, height: 300 });
+  el("settingsBtn").listeners.click();
+  dialog.listeners.click({ target: dialog, clientX: 200, clientY: 200 });
+  expect(dialog.open).toBe(true);
+  dialog.listeners.click({ target: dialog, clientX: 20, clientY: 20 });
+  expect(dialog.open).toBe(false);
+});
+
+test("a saved region does not contact the holiday API on the empty landing page until settings are opened", async () => {
+  const localStorage = makeStorage();
+  localStorage.setItem("chess_time_tod_holiday_region", "CH-ZH");
+  const fetchMock = jest.fn(async () => okJson([]));
+  const { el } = setupChart({ fetch: fetchMock, localStorage });
+  await Promise.resolve();
+  expect(fetchMock).not.toHaveBeenCalled();
+  expect(el("holidayCountrySelect").value).toBe("CH-ZH");
+  el("settingsBtn").listeners.click();
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
+test("non-empty malformed holiday payload triggers Swiss fallback for CH-ZH and error for US without caching empty array", async () => {
+  const fetchMock = jest.fn(async () => okJson([{ bad: true }, { date: "not-a-date" }]));
+  const { context, el, sessionStorage } = setupChart({ fetch: fetchMock });
+
+  await context.setHolidayRegion("CH-ZH");
+  expect(el("holidayStatus").textContent).toContain("(offline calendar)");
+  expect(el("holidayStatus").textContent).toContain("Loaded 9 public holidays");
+  expect(sessionStorage.length).toBe(0);
+
+  await context.setHolidayRegion("US");
+  expect(el("holidayStatus").textContent).toBe("Could not load public holidays for United States.");
+  expect(el("holidayStatus").classList.contains("error")).toBe(true);
+  expect(el("holidayLegendItem").style.display).toBe("none");
+  expect(runIn(context, "holidayYearCache.has('US:2026')")).toBe(false);
+});
+
+test("recovering from an expired Swiss offline fallback on openSettingsDialog re-renders chart with live data", async () => {
+  let online = false;
+  const livePayload = [
+    { date: "2026-08-01", name: "Live National Day", localName: "Bundesfeier", global: true, counties: null, types: ["Public"] },
+  ];
+  const fetchMock = jest.fn(async () => (online ? okJson(livePayload) : { ok: false, status: 503 }));
+  const { context, el } = setupChart({ fetch: fetchMock });
+
+  const games = [
+    { start_time: tsLocal(2026, 8, 1), end_time: tsLocal(2026, 8, 1) + 600, time_class: "rapid", id: "aug1" },
+  ];
+  context.__games = games;
+  runIn(context, "sessionUsername = 'Alice'; sessionGames = __games;");
+
+  await context.setHolidayRegion("CH-ZH");
+  expect(el("holidayStatus").textContent).toContain("(offline calendar)");
+  expect(el("todChart").children[1].children[0].attributes["data-holiday"]).toBe("Swiss National Day (Bundesfeier)");
+
+  // Expire fallback and go back online
+  online = true;
+  runIn(context, "holidayFallbackCache.forEach((v) => { v.createdAt -= HOLIDAY_FALLBACK_RETRY_MS + 1; });");
+  el("settingsBtn").listeners.click();
+  // Wait for the async ensureHolidaysForActiveGames triggered by openSettingsDialog
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(el("holidayStatus").textContent).toBe("Loaded 1 public holiday for Switzerland — Canton Zurich (2026).");
+  expect(el("todChart").children[1].children[0].attributes["data-holiday"]).toBe("Live National Day (Bundesfeier)");
+});
+
+test("slower earlier region fetch cannot overwrite newly selected region status, legend, or chart", async () => {
+  let releaseDe;
+  const fetchMock = jest.fn((url) => {
+    if (url.endsWith("/DE")) {
+      return new Promise((resolve) => {
+        releaseDe = () => resolve(okJson([
+          { date: "2026-10-03", name: "German Unity Day", localName: "Tag der Deutschen Einheit", global: true, counties: null, types: ["Public"] },
+        ]));
+      });
+    }
+    if (url.endsWith("/CH")) {
+      return Promise.resolve(okJson([
+        { date: "2026-08-01", name: "Swiss National Day", localName: "Bundesfeier", global: true, counties: null, types: ["Public"] },
+      ]));
+    }
+    throw new Error("Unexpected URL: " + url);
+  });
+  const { context, el } = setupChart({ fetch: fetchMock });
+  context.__games = [
+    { start_time: tsLocal(2026, 8, 1), end_time: tsLocal(2026, 8, 1) + 600, time_class: "blitz", id: "ch1" },
+    { start_time: tsLocal(2026, 10, 3), end_time: tsLocal(2026, 10, 3) + 600, time_class: "blitz", id: "de1" },
+  ];
+  runIn(context, "sessionUsername = 'Alice'; sessionGames = __games;");
+
+  const pendingDe = context.setHolidayRegion("DE");
+  await context.setHolidayRegion("CH-ZH");
+  releaseDe();
+  await pendingDe;
+
+  expect(el("holidayLegendLabel").textContent).toBe("Public holiday (Zurich)");
+  expect(el("holidayStatus").textContent).toBe("Loaded 1 public holiday for Switzerland — Canton Zurich (2026).");
+  const rows = el("todChart").children.slice(1);
+  // Newest first: Oct 3 (not a Swiss holiday), Aug 1 (Swiss National Day)
+  expect(rows[0].className.includes("tod-row-holiday")).toBe(false);
+  expect(rows[1].className.includes("tod-row-holiday")).toBe(true);
+});
+
+test("QuotaExceededError in writeCachedHolidayYear evicts old holiday entries and retries setItem", () => {
+  const store = new Map();
+  store.set("chess_time_holidays:v1:DE:2024", "[]");
+  store.set("chess_time_holidays:v1:FR:2024", "[]");
+  store.set("unrelated_key", "keep");
+  let firstWriteFailed = false;
+  const sessionStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => {
+      if (!firstWriteFailed) {
+        firstWriteFailed = true;
+        throw new Error("QuotaExceededError");
+      }
+      store.set(k, String(v));
+    },
+    removeItem: (k) => { store.delete(k); },
+    get length() { return store.size; },
+    key: (i) => Array.from(store.keys())[i] || null,
+  };
+  const { context } = setupChart({ sessionStorage });
+  const entries = [{ date: "2026-08-01", name: "Swiss National Day", localName: "Bundesfeier", global: true, counties: null, types: ["Public"] }];
+  runIn(context, `writeCachedHolidayYear("CH", 2026, ${JSON.stringify(entries)});`);
+
+  expect(store.has("chess_time_holidays:v1:DE:2024")).toBe(false);
+  expect(store.has("chess_time_holidays:v1:FR:2024")).toBe(false);
+  expect(store.get("unrelated_key")).toBe("keep");
+  expect(JSON.parse(store.get("chess_time_holidays:v1:CH:2026"))).toEqual(entries);
+});
+
+test("ongoing daily games decode remaining clocks, render with ongoing style, and link directly to Chess.com", () => {
+  const { context, el } = setupChart({
+    extraContext: {
+      isBotGame: utils.isBotGame,
+      getPgnTag: utils.getPgnTag,
+      parseTimeControl: utils.parseTimeControl,
+      parseMovesWithClocks: utils.parseMovesWithClocks,
+      computeDurations: utils.computeDurations,
+    },
+  });
   const start = new Date(2026, 0, 15, 10, 0, 0).getTime() / 1000;
   // White (Alice) moves at 10:00 (0s spent), Black (Bob) at 11:00 (3600s spent),
   // White (Alice) at 11:30 (1800s spent) -> last_activity = 11:30
@@ -263,15 +700,15 @@ test("ongoing daily games decode remaining clocks, render with ongoing style, an
 });
 
 test("getMyDailyMoveTimes scales durations into [start, end] instead of stacking on end", () => {
-  const context = {
-    ...utils,
-    el: () => ({ addEventListener: () => {}, focus: () => {} }),
-    document: { querySelectorAll: () => [], getElementById: () => null },
-    fetch: () => Promise.resolve({ ok: true, status: 200, json: async () => ({}) }),
-    window: { location: { search: "" } },
-    URLSearchParams,
-  };
-  vm.runInNewContext(source, context);
+  const { context } = setupChart({
+    extraContext: {
+      isBotGame: utils.isBotGame,
+      getPgnTag: utils.getPgnTag,
+      parseTimeControl: utils.parseTimeControl,
+      parseMovesWithClocks: utils.parseMovesWithClocks,
+      computeDurations: utils.computeDurations,
+    },
+  });
   const start = 10000;
   const end = 13600; // 3600s elapsed
   const game = utils.normalizeOngoingDailyGame({
@@ -294,5 +731,4 @@ test("getMyDailyMoveTimes scales durations into [start, end] instead of stacking
   expect(times).toEqual([10900, 13600]);
   expect(times[0]).toBeLessThan(times[1]);
 });
-
 
