@@ -29,7 +29,7 @@
     <div class="controls-input-group title-row-controls">
       <input id="username" type="text" aria-label="Chess.com username" placeholder="chess.com username" value="" />
       <button id="loadGamesBtn" type="button"><span class="btn-full">Load recent games</span><span class="btn-short">Load</span></button>
-      <button id="settingsBtn" type="button" class="secondary-btn settings-btn" aria-label="Settings" title="Time of Day settings" aria-haspopup="dialog">
+      <button id="settingsBtn" type="button" class="secondary-btn settings-btn" aria-label="Settings" title="Time of Day settings" aria-haspopup="dialog" aria-controls="settingsDialog">
         <span aria-hidden="true">⚙</span><span class="btn-full"> Settings</span>
       </button>
     </div>
@@ -39,7 +39,9 @@
     <button id="loadMoreBtn" type="button" class="secondary-btn" style="display:none">Load additional days</button>
   </div>
 
-  <div class="legend" aria-label="Chart legend">
+  <span id="holidayAnnounce" class="tod-visually-hidden" role="status" aria-live="polite"></span>
+
+  <div class="legend" role="group" aria-label="Chart legend">
     <span class="legend-item"><span class="legend-swatch tod-swatch-bullet"></span>Bullet</span>
     <span class="legend-item"><span class="legend-swatch tod-swatch-blitz"></span>Blitz</span>
     <span class="legend-item"><span class="legend-swatch tod-swatch-rapid"></span>Rapid</span>
@@ -63,10 +65,10 @@
       </div>
       <div class="settings-dialog-body">
         <label for="holidayCountrySelect" class="settings-label">Highlight public holidays</label>
-        <select id="holidayCountrySelect">
+        <select id="holidayCountrySelect" aria-describedby="holidaySettingsHelp">
           <option value="">None (weekdays &amp; weekends only)</option>
         </select>
-        <p class="settings-help small">Loads official public holidays for the selected country or region and highlights them on the timeline.</p>
+        <p id="holidaySettingsHelp" class="settings-help small">Loads official public holidays for the selected country or region and highlights them on the timeline.</p>
         <p id="holidayStatus" class="settings-status small" role="status" aria-live="polite"></p>
       </div>
       <div class="settings-dialog-footer">

@@ -1,8 +1,13 @@
+/*
+ * Marker colors are fully opaque and each meets WCAG 1.4.11 (>= 3:1) against the weekday, weekend,
+ * and holiday track backgrounds. Bullet / blitz / rapid also step in lightness (dark -> mid -> light)
+ * so they stay distinguishable without relying on hue alone.
+ */
 :root {
-  --tod-bullet: #4a43cb;
-  --tod-blitz: #0b6bcb;
-  --tod-rapid: #0c7c94;
-  --tod-daily: #b87300;
+  --tod-bullet: #3b2f9e;
+  --tod-blitz: #2563eb;
+  --tod-rapid: #0e9384;
+  --tod-daily: #a35f00;
   --tod-weekday-bg: #f1f3f5;
   --tod-weekday-label: #4b5563;
   --tod-weekend-bg: #e2f2e7;
@@ -35,7 +40,7 @@
 .tod-chart { margin-top: 16px; overflow-x: auto; padding-right: 4px; }
 .tod-row { display: flex; align-items: center; height: 24px; min-width: 600px; }
 .tod-label {
-  flex: 0 0 130px;
+  flex: 0 0 150px;
   padding-right: 8px;
   box-sizing: border-box;
   font-size: 0.8rem;
@@ -72,12 +77,16 @@
 .tod-block, .tod-move {
   position: absolute; top: 0; height: 100%; cursor: pointer; text-decoration: none; display: block;
 }
-.tod-block { background: var(--tod-blitz); opacity: 0.88; border-radius: 2px; min-width: 3px; }
+.tod-block { background: var(--tod-blitz); border-radius: 2px; min-width: 3px; }
 .tod-block-bullet { background: var(--tod-bullet); }
 .tod-block-blitz { background: var(--tod-blitz); }
 .tod-block-rapid { background: var(--tod-rapid); }
-.tod-move { background: var(--tod-daily); opacity: 0.92; min-width: 4px; }
-.tod-block:hover, .tod-move:hover { opacity: 1; z-index: 2; }
+.tod-move { background: var(--tod-daily); min-width: 4px; }
+.tod-block:hover, .tod-move:hover { filter: brightness(1.18); z-index: 2; }
+.tod-visually-hidden {
+  position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+}
 .tod-block:focus-visible, .tod-move:focus-visible, .tod-row-holiday .tod-label:focus-visible {
   outline: 2px solid #111; outline-offset: 2px; z-index: 2;
 }
