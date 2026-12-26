@@ -9,7 +9,12 @@ Object.assign(global, utils);
 const board = require("./board.js");
 Object.assign(global, board);
 
-const { formatGameSelectDate, precomputeGamePositions, isTextEditableTarget } = require("./app.js");
+const {
+  formatGameSelectDate,
+  precomputeGamePositions,
+  isTextEditableTarget,
+  isShowAfterMoveEnabled,
+} = require("./app.js");
 
 const repoRoot = __dirname;
 const indexHtml = fs.readFileSync(path.join(repoRoot, "index.html"), "utf8");
@@ -69,6 +74,26 @@ describe("DOM reference & HTML security/navigation regression checks", () => {
   test("external chess.js CDN script includes Subresource Integrity", () => {
     expect(indexHtml).toMatch(/chess\.min\.js"[^>]*integrity="sha384-[A-Za-z0-9+/=]+"/);
     expect(indexHtml).toMatch(/crossorigin="anonymous"/);
+  });
+
+  test("showAfterMoveCheckbox is unchecked by default in index.html and fallback helper", () => {
+    const checkboxMatch = indexHtml.match(/<input[^>]*id="showAfterMoveCheckbox"[^>]*>/);
+    expect(checkboxMatch).not.toBeNull();
+    expect(checkboxMatch[0]).not.toMatch(/\bchecked\b/i);
+    expect(isShowAfterMoveEnabled()).toBe(false);
+  });
+
+  test("index.html groups player bars, board, move list, and move navigation inside viewerStage", () => {
+    const stageMatch = indexHtml.match(/<div[^>]*id="viewerStage"[^>]*>([\s\S]*?)<div class="board-toolbar">/);
+    expect(stageMatch).not.toBeNull();
+    const stageHtml = stageMatch[1];
+    expect(stageHtml).toContain('id="topPlayerBar"');
+    expect(stageHtml).toContain('id="board"');
+    expect(stageHtml).toContain('id="bottomPlayerBar"');
+    expect(stageHtml).toContain('id="movesList"');
+    expect(stageHtml).toContain('id="prevMoveBtn"');
+    expect(stageHtml).toContain('id="nextMoveBtn"');
+    expect(stageHtml).not.toContain('id="gameStatsCard"');
   });
 });
 
@@ -304,5 +329,186 @@ describe("app.js precomputeGamePositions, input checks, and session error handli
     expect(elements.gamesSelect.children[0].textContent).toBe("Unable to load games");
     expect(vm.runInContext("filteredGameList.length", context)).toBe(0);
     expect(elements.status.textContent).toContain('"bob" was not found');
+  });
+
+  test("default pre-move mode shows captured piece ahead of capture, scrolls final step, and frames mobile stage", async () => {
+    const squares = {};
+    function makeNode(tag) {
+      const listeners = {};
+      return {
+        tag,
+        children: [],
+        style: {},
+        dataset: {},
+        attributes: {},
+        value: "",
+        checked: false,
+        disabled: false,
+        textContent: "",
+        clientHeight: 0,
+        scrollTop: 0,
+        _rect: { top: 0, bottom: 20, height: 20, width: 350 },
+        _innerHTML: "",
+        get innerHTML() {
+          return this._innerHTML;
+        },
+        set innerHTML(v) {
+          this._innerHTML = v;
+          if (!v) this.children = [];
+        },
+        classList: {
+          classes: new Set(),
+          add(...cls) {
+            cls.forEach((c) => this.classes.add(c));
+          },
+          remove(...cls) {
+            cls.forEach((c) => this.classes.delete(c));
+          },
+          toggle(c, force) {
+            if (force === undefined ? !this.classes.has(c) : force) this.classes.add(c);
+            else this.classes.delete(c);
+          },
+        },
+        appendChild(c) {
+          if (c && c.isFragment) {
+            this.children.push(...c.children);
+          } else {
+            this.children.push(c);
+            if (c && c.dataset && c.dataset.square) {
+              squares[c.dataset.square] = c;
+            }
+          }
+        },
+        setAttribute(k, v) {
+          this.attributes[k] = v;
+        },
+        removeAttribute(k) {
+          delete this.attributes[k];
+        },
+        addEventListener(type, fn) {
+          (listeners[type] ||= []).push(fn);
+        },
+        trigger(type, ev = {}) {
+          (listeners[type] || []).forEach((fn) => fn(ev));
+        },
+        querySelector: () => null,
+        querySelectorAll(sel) {
+          if (sel === ".move-row") {
+            return this.children.filter((c) => String(c.className || "").includes("move-row"));
+          }
+          return [];
+        },
+        getBoundingClientRect() {
+          return this._rect;
+        },
+        focus: jest.fn(),
+      };
+    }
+
+    const elements = {};
+    const el = (id) => (elements[id] ||= makeNode(id === "gamesSelect" ? "select" : "div"));
+    // Default state: showAfterMoveCheckbox is unchecked (false)
+    el("showAfterMoveCheckbox").checked = false;
+    el("timeClassFilter").value = "all";
+    el("movesList").clientHeight = 100;
+    el("movesList")._rect = { top: 400, bottom: 500, height: 100, width: 355 };
+    el("gamesSelect")._rect = { top: 140, bottom: 172, height: 32, width: 355 };
+    el("viewerStage")._rect = { top: 180, bottom: 820, height: 640, width: 355 };
+
+    const scrollTo = jest.fn();
+    const utilsSource = fs.readFileSync(path.join(repoRoot, "utils.js"), "utf8");
+    const boardSource = fs.readFileSync(path.join(repoRoot, "board.js"), "utf8");
+
+    const context = vm.createContext({
+      Chess,
+      fetch: jest.fn(async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ archives: ["https://api.chess.com/pub/player/alice/games/2026/08"] }),
+      })),
+      document: {
+        getElementById: el,
+        createElement: makeNode,
+        createElementNS: (_ns, tag) => makeNode(tag),
+        createDocumentFragment: () => ({
+          isFragment: true,
+          children: [],
+          appendChild(c) {
+            this.children.push(c);
+          },
+        }),
+        querySelectorAll: () => [],
+        addEventListener: jest.fn(),
+      },
+      window: {
+        innerWidth: 375,
+        innerHeight: 667,
+        scrollY: 0,
+        scrollTo,
+        location: { pathname: "/index.html", search: "?user=alice", hash: "" },
+        history: { replaceState: jest.fn() },
+      },
+      URLSearchParams,
+      URL,
+      console,
+    });
+
+    vm.runInContext(utilsSource, context);
+    vm.runInContext(boardSource, context);
+    context.el = el;
+    context.createCachedArchiveFetch = (fn) => fn;
+    context.ensureCurrentMonthArchive = (a) => a;
+    context.loadRecentGamesFromArchives = jest.fn(async () => ({
+      games: [
+        {
+          time_class: "blitz",
+          end_time: 1700000000,
+          url: "https://www.chess.com/game/live/222",
+          white: { username: "alice", rating: 1500, result: "win" },
+          black: { username: "bob", rating: 1490, result: "resigned" },
+          pgn: '[TimeControl "180"]\n\n1. e4 {[%clk 0:02:58]} d5 {[%clk 0:02:56]} 2. exd5 {[%clk 0:02:50]} Qxd5 {[%clk 0:02:45]} 1-0',
+        },
+      ],
+      archivesLoaded: 1,
+      droppedLatestArchive: false,
+      failedArchives: [],
+      rateLimited: false,
+    }));
+
+    vm.runInContext(appJs, context);
+    await new Promise((r) => setTimeout(r, 20));
+
+    // Mobile framing scrolled viewerStage cleanly into the 375x667 viewport
+    expect(scrollTo).toHaveBeenCalledWith({ top: 172, behavior: "smooth" });
+
+    // Move rows layout geometry for scrolling verification
+    const rows = el("movesList").querySelectorAll(".move-row");
+    expect(rows).toHaveLength(4);
+    rows.forEach((row, idx) => {
+      row._rect = { top: 400 + idx * 50, bottom: 450 + idx * 50, height: 50, width: 340 };
+    });
+
+    // At initial selectedMoveIndex = 0 (1. e4), pre-move board still has White pawn on e2 and empty e4
+    expect(vm.runInContext("selectedMoveIndex", context)).toBe(0);
+    expect(el("prevMoveBtn").disabled).toBe(true);
+    expect(el("nextMoveBtn").disabled).toBe(false);
+    expect(squares.e2.attributes["aria-label"]).toBe("White pawn on e2");
+    expect(squares.e4.attributes["aria-label"]).toBe("e4");
+
+    // Step twice to index 2 (`2. exd5`): pre-move board shows BOTH White pawn on e4 and Black pawn on d5
+    el("nextMoveBtn").trigger("click");
+    el("nextMoveBtn").trigger("click");
+    expect(vm.runInContext("selectedMoveIndex", context)).toBe(2);
+    expect(squares.e4.attributes["aria-label"]).toBe("White pawn on e4");
+    expect(squares.d5.attributes["aria-label"]).toBe("Black pawn on d5");
+
+    // Jump to final post-move step (`selectedMoveIndex === 4`): Black queen is on d5, last row keeps tabindex="0", and list scrolled down
+    el("lastMoveBtn").trigger("click");
+    expect(vm.runInContext("selectedMoveIndex", context)).toBe(4);
+    expect(el("nextMoveBtn").disabled).toBe(true);
+    expect(squares.d5.attributes["aria-label"]).toBe("Black queen on d5");
+    expect(rows[3].attributes.tabindex).toBe("0");
+    expect(rows[0].attributes.tabindex).toBe("-1");
+    expect(el("movesList").scrollTop).toBeGreaterThan(0);
   });
 });

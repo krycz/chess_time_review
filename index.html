@@ -16,7 +16,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <link rel="stylesheet" href="styles.css" />
 </head>
-<body>
+<body class="move-viewer-page">
   <nav class="site-nav" aria-label="Views">
     <a href="index.html" data-nav-page="index.html" class="nav-link active" aria-current="page">Move Times</a>
     <a href="daily_game_timeline.html" data-nav-page="daily_game_timeline.html" class="nav-link">Daily Timeline</a>
@@ -55,34 +55,37 @@
     </div>
   </div>
 
-  <div id="gameStatsCard" class="game-stats-card" style="display:none" aria-label="Game time summary"></div>
+  <div class="viewer-section">
+    <div class="layout">
+      <div class="viewer-stage" id="viewerStage">
+        <div class="board-panel">
+          <div id="topPlayerBar" class="player-bar" aria-label="Top player info"></div>
+          <div class="board-wrap">
+            <table id="board" class="board" aria-label="Chessboard"></table>
+            <svg class="svg-overlay" id="svgOverlay" viewBox="0 0 100 100" preserveAspectRatio="none"></svg>
+          </div>
+          <div id="bottomPlayerBar" class="player-bar" aria-label="Bottom player info"></div>
+        </div>
 
-  <div class="layout">
-    <div class="moves-panel">
-      <div class="moves-list" id="movesList">Load a user and choose a game to see moves and durations.</div>
-      <div class="move-navigation" aria-label="Move navigation">
-        <button id="firstMoveBtn" type="button" aria-label="Start position" title="Start position (Home)">⏮</button>
-        <button id="prevMoveBtn" type="button" aria-label="Previous move" title="Previous move (←)">←</button>
-        <button id="nextMoveBtn" type="button" aria-label="Next move" title="Next move (→)">→</button>
-        <button id="lastMoveBtn" type="button" aria-label="Final move" title="Final move (End)">⏭</button>
+        <div class="moves-list" id="movesList">Load a user and choose a game to see moves and durations.</div>
+        <div class="move-navigation" aria-label="Move navigation">
+          <button id="firstMoveBtn" type="button" aria-label="Start position" title="Start position (Home)">⏮</button>
+          <button id="prevMoveBtn" type="button" class="move-step-primary" aria-label="Previous move" title="Previous move (←)">←</button>
+          <button id="nextMoveBtn" type="button" class="move-step-primary" aria-label="Next move" title="Next move (→)">→</button>
+          <button id="lastMoveBtn" type="button" aria-label="Final move" title="Final move (End)">⏭</button>
+        </div>
       </div>
+
       <div class="board-toolbar">
         <button id="flipBoardBtn" type="button" class="secondary-btn" aria-label="Flip board orientation" title="Flip board (F)">⇅ Flip board</button>
         <label class="filter-toggle">
-          <input id="showAfterMoveCheckbox" type="checkbox" checked />
+          <input id="showAfterMoveCheckbox" type="checkbox" />
           <span>Show position after move</span>
         </label>
       </div>
     </div>
 
-    <div class="board-panel">
-      <div id="topPlayerBar" class="player-bar" aria-label="Top player info"></div>
-      <div class="board-wrap">
-        <table id="board" class="board" aria-label="Chessboard"></table>
-        <svg class="svg-overlay" id="svgOverlay" viewBox="0 0 100 100" preserveAspectRatio="none"></svg>
-      </div>
-      <div id="bottomPlayerBar" class="player-bar" aria-label="Bottom player info"></div>
-    </div>
+    <div id="gameStatsCard" class="game-stats-card" style="display:none" aria-label="Game time summary"></div>
   </div>
 
   <!-- chess.js from CDN (UMD build that exposes global `Chess`) -->
