@@ -13,6 +13,7 @@
   <meta charset="utf-8" />
   <title>Chess.com Time of Day Timeline</title>
   <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta name="description" content="Visualize Chess.com playing times across the 24-hour day, distinguishing bullet, blitz, rapid, and daily games across weekdays, weekends, and public holidays." />
   <link rel="stylesheet" href="styles.css" />
   <link rel="stylesheet" href="time_of_day.css" />
 </head>
@@ -28,6 +29,9 @@
     <div class="controls-input-group title-row-controls">
       <input id="username" type="text" aria-label="Chess.com username" placeholder="chess.com username" value="" />
       <button id="loadGamesBtn" type="button"><span class="btn-full">Load recent games</span><span class="btn-short">Load</span></button>
+      <button id="settingsBtn" type="button" class="secondary-btn settings-btn" aria-label="Settings" title="Time of Day settings" aria-haspopup="dialog" aria-controls="settingsDialog">
+        <span aria-hidden="true">⚙</span><span class="btn-full"> Settings</span>
+      </button>
     </div>
   </div>
   <div class="controls-stack">
@@ -35,15 +39,43 @@
     <button id="loadMoreBtn" type="button" class="secondary-btn" style="display:none">Load additional days</button>
   </div>
 
-  <div class="legend">
-    <span class="legend-item"><span class="legend-swatch" style="background:#0b6bcb"></span>Live/rapid/blitz game (start to end)</span>
-    <span class="legend-item"><span class="legend-swatch" style="background:#b87300"></span>Move in a daily game</span>
+  <span id="holidayAnnounce" class="tod-visually-hidden" role="status" aria-live="polite"></span>
+
+  <div class="legend" role="group" aria-label="Chart legend">
+    <span class="legend-item"><span class="legend-swatch tod-swatch-bullet"></span>Bullet</span>
+    <span class="legend-item"><span class="legend-swatch tod-swatch-blitz"></span>Blitz</span>
+    <span class="legend-item"><span class="legend-swatch tod-swatch-rapid"></span>Rapid</span>
+    <span class="legend-item"><span class="legend-swatch tod-swatch-daily"></span>Daily move</span>
+    <span class="legend-sep" aria-hidden="true"></span>
+    <span class="legend-item"><span class="legend-swatch tod-swatch-weekday"></span>Weekday</span>
+    <span class="legend-item"><span class="legend-swatch tod-swatch-weekend"></span>Weekend</span>
+    <span id="holidayLegendItem" class="legend-item" style="display:none"><span class="legend-swatch tod-swatch-holiday"></span><span id="holidayLegendLabel">Public holiday</span></span>
     <span class="legend-hint small">Click any marker to review that game's move times.</span>
   </div>
 
   <div id="tod-empty" style="display:none">No games found in loaded archives.</div>
   <div id="todChart" class="tod-chart" style="display:none"></div>
   <div id="todTooltip" class="tod-tooltip"></div>
+
+  <dialog id="settingsDialog" class="settings-dialog" aria-labelledby="settingsDialogTitle">
+    <div class="settings-dialog-card">
+      <div class="settings-dialog-header">
+        <h2 id="settingsDialogTitle">Time of Day Settings</h2>
+        <button id="closeSettingsBtn" type="button" class="dialog-close-btn" aria-label="Close settings">✕</button>
+      </div>
+      <div class="settings-dialog-body">
+        <label for="holidayCountrySelect" class="settings-label">Highlight public holidays</label>
+        <select id="holidayCountrySelect" aria-describedby="holidaySettingsHelp">
+          <option value="">None (weekdays &amp; weekends only)</option>
+        </select>
+        <p id="holidaySettingsHelp" class="settings-help small">Loads official public holidays for the selected country or region and highlights them on the timeline.</p>
+        <p id="holidayStatus" class="settings-status small" role="status" aria-live="polite"></p>
+      </div>
+      <div class="settings-dialog-footer">
+        <button id="doneSettingsBtn" type="button" class="dialog-done-btn">Done</button>
+      </div>
+    </div>
+  </dialog>
 
   <script src="utils.js"></script>
   <script src="time_of_day.js"></script>

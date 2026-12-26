@@ -4,6 +4,49 @@ const MIN_ARCHIVES_TO_LOAD = 2;
 const MAX_ARCHIVES_TO_LOAD = 2;
 const DAY_SECONDS = 86400;
 const MOVE_MARK_SECONDS = 300; // visual width of a daily-game move
+const HOLIDAY_REGION_STORAGE_KEY = "chess_time_tod_holiday_region";
+const HOLIDAY_CACHE_PREFIX = "chess_time_holidays:v1:";
+const HOLIDAY_FETCH_TIMEOUT_MS = 10000;
+const HOLIDAY_FALLBACK_RETRY_MS = 60000; // retry the live API this long after an offline fallback
+
+const HOLIDAY_REGIONS = [
+  { id: "AR", label: "Argentina", shortLabel: "Argentina", countryCode: "AR", subdivision: null },
+  { id: "AU", label: "Australia", shortLabel: "Australia", countryCode: "AU", subdivision: null },
+  { id: "AT", label: "Austria", shortLabel: "Austria", countryCode: "AT", subdivision: null },
+  { id: "BE", label: "Belgium", shortLabel: "Belgium", countryCode: "BE", subdivision: null },
+  { id: "BR", label: "Brazil", shortLabel: "Brazil", countryCode: "BR", subdivision: null },
+  { id: "CA", label: "Canada", shortLabel: "Canada", countryCode: "CA", subdivision: null },
+  { id: "CN", label: "China", shortLabel: "China", countryCode: "CN", subdivision: null },
+  { id: "CZ", label: "Czechia", shortLabel: "Czechia", countryCode: "CZ", subdivision: null },
+  { id: "DK", label: "Denmark", shortLabel: "Denmark", countryCode: "DK", subdivision: null },
+  { id: "FI", label: "Finland", shortLabel: "Finland", countryCode: "FI", subdivision: null },
+  { id: "FR", label: "France", shortLabel: "France", countryCode: "FR", subdivision: null },
+  { id: "DE", label: "Germany", shortLabel: "Germany", countryCode: "DE", subdivision: null },
+  { id: "HU", label: "Hungary", shortLabel: "Hungary", countryCode: "HU", subdivision: null },
+  { id: "IE", label: "Ireland", shortLabel: "Ireland", countryCode: "IE", subdivision: null },
+  { id: "IT", label: "Italy", shortLabel: "Italy", countryCode: "IT", subdivision: null },
+  { id: "JP", label: "Japan", shortLabel: "Japan", countryCode: "JP", subdivision: null },
+  { id: "MX", label: "Mexico", shortLabel: "Mexico", countryCode: "MX", subdivision: null },
+  { id: "NL", label: "Netherlands", shortLabel: "Netherlands", countryCode: "NL", subdivision: null },
+  { id: "NZ", label: "New Zealand", shortLabel: "New Zealand", countryCode: "NZ", subdivision: null },
+  { id: "NO", label: "Norway", shortLabel: "Norway", countryCode: "NO", subdivision: null },
+  { id: "PL", label: "Poland", shortLabel: "Poland", countryCode: "PL", subdivision: null },
+  { id: "PT", label: "Portugal", shortLabel: "Portugal", countryCode: "PT", subdivision: null },
+  { id: "RO", label: "Romania", shortLabel: "Romania", countryCode: "RO", subdivision: null },
+  { id: "SG", label: "Singapore", shortLabel: "Singapore", countryCode: "SG", subdivision: null },
+  { id: "ZA", label: "South Africa", shortLabel: "South Africa", countryCode: "ZA", subdivision: null },
+  { id: "KR", label: "South Korea", shortLabel: "South Korea", countryCode: "KR", subdivision: null },
+  { id: "ES", label: "Spain", shortLabel: "Spain", countryCode: "ES", subdivision: null },
+  { id: "SE", label: "Sweden", shortLabel: "Sweden", countryCode: "SE", subdivision: null },
+  { id: "CH-ZH", label: "Switzerland — Canton Zurich", shortLabel: "Zurich", countryCode: "CH", subdivision: "CH-ZH" },
+  { id: "CH", label: "Switzerland (National)", shortLabel: "Switzerland", countryCode: "CH", subdivision: null },
+  { id: "TR", label: "Türkiye", shortLabel: "Türkiye", countryCode: "TR", subdivision: null },
+  { id: "UA", label: "Ukraine", shortLabel: "Ukraine", countryCode: "UA", subdivision: null },
+  { id: "GB-ENG", label: "United Kingdom — England & Wales", shortLabel: "UK · Eng/Wales", countryCode: "GB", subdivision: "GB-ENG", extraSubdivisions: ["GB-WLS"] },
+  { id: "GB-SCT", label: "United Kingdom — Scotland", shortLabel: "UK · Scotland", countryCode: "GB", subdivision: "GB-SCT" },
+  { id: "GB-NIR", label: "United Kingdom — Northern Ireland", shortLabel: "UK · N. Ireland", countryCode: "GB", subdivision: "GB-NIR" },
+  { id: "US", label: "United States", shortLabel: "US", countryCode: "US", subdivision: null },
+];
 
 let sessionArchives = null; // oldest -> newest
 let sessionGames = [];
@@ -11,7 +54,321 @@ let sessionArchivesLoaded = 0;
 let sessionUsername = "";
 let sessionGeneration = 0;
 
+let selectedHolidayRegion = "";
+let holidayGeneration = 0;
+const holidayYearCache = new Map(); // "${countryCode}:${year}" -> validated live Nager.Date entries
+const holidayFallbackCache = new Map(); // "${countryCode}:${year}" -> { entries, createdAt } (offline calendar)
+const holidayInflight = new Map(); // "${countryCode}:${year}" -> Promise<{entries, usedFallback}>
+let dayIntervalsMemo = null; // { games, username, days, years } for the last buildDayIntervals call
+
 const archiveFetch = createCachedArchiveFetch((u) => fetch(u));
+
+function getSafeLocalStorage() {
+  try {
+    return typeof localStorage !== "undefined" ? localStorage : null;
+  } catch (_e) {
+    return null;
+  }
+}
+
+function getSafeHolidaySessionStorage() {
+  try {
+    return typeof sessionStorage !== "undefined" ? sessionStorage : null;
+  } catch (_e) {
+    return null;
+  }
+}
+
+function getHolidayRegion(regionId) {
+  if (!regionId) return null;
+  return HOLIDAY_REGIONS.find((r) => r.id === regionId) || null;
+}
+
+function formatIsoDateParts(year, month, day) {
+  return (
+    String(year) +
+    "-" +
+    String(month).padStart(2, "0") +
+    "-" +
+    String(day).padStart(2, "0")
+  );
+}
+
+// Compute Gregorian Easter Sunday (UTC Date) using the anonymous Meeus/Jones/Butcher algorithm,
+// used as an offline fallback for Swiss national & Canton Zurich statutory public holidays.
+function computeEasterSundayUtc(year) {
+  const a = year % 19;
+  const b = Math.floor(year / 100);
+  const c = year % 100;
+  const d = Math.floor(b / 4);
+  const e = b % 4;
+  const f = Math.floor((b + 8) / 25);
+  const g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30;
+  const i = Math.floor(c / 4);
+  const k = c % 4;
+  const l = (32 + 2 * e + 2 * i - h - k) % 7;
+  const m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const month = Math.floor((h + l - 7 * m + 114) / 31);
+  const day = ((h + l - 7 * m + 114) % 31) + 1;
+  return new Date(Date.UTC(year, month - 1, day));
+}
+
+function addUtcDaysToIso(baseUtcDate, offsetDays) {
+  const d = new Date(baseUtcDate.getTime() + offsetDays * 86400 * 1000);
+  return formatIsoDateParts(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+}
+
+// Offline fallback entries for Switzerland (CH nationwide + CH-ZH Canton Zurich statutory public holidays).
+function computeSwissHolidaysFallback(year) {
+  const easter = computeEasterSundayUtc(year);
+  return [
+    { date: formatIsoDateParts(year, 1, 1), name: "New Year's Day", localName: "Neujahr", global: true, counties: null, types: ["Public"] },
+    { date: addUtcDaysToIso(easter, -2), name: "Good Friday", localName: "Karfreitag", global: false, counties: ["CH-ZH"], types: ["Public"] },
+    { date: addUtcDaysToIso(easter, 1), name: "Easter Monday", localName: "Ostermontag", global: false, counties: ["CH-ZH"], types: ["Public"] },
+    { date: formatIsoDateParts(year, 5, 1), name: "Labour Day", localName: "Tag der Arbeit", global: false, counties: ["CH-ZH"], types: ["Public"] },
+    { date: addUtcDaysToIso(easter, 39), name: "Ascension Day", localName: "Auffahrt", global: true, counties: null, types: ["Public"] },
+    { date: addUtcDaysToIso(easter, 50), name: "Whit Monday", localName: "Pfingstmontag", global: false, counties: ["CH-ZH"], types: ["Public"] },
+    { date: formatIsoDateParts(year, 8, 1), name: "Swiss National Day", localName: "Bundesfeier", global: true, counties: null, types: ["Public"] },
+    { date: formatIsoDateParts(year, 12, 25), name: "Christmas Day", localName: "Weihnachten", global: true, counties: null, types: ["Public"] },
+    { date: formatIsoDateParts(year, 12, 26), name: "St. Stephen's Day", localName: "Stephanstag", global: false, counties: ["CH-ZH"], types: ["Public"] },
+  ];
+}
+
+function cleanHolidayText(value) {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function formatHolidayDisplayName(entry) {
+  const name = cleanHolidayText(entry && entry.name);
+  const localName = cleanHolidayText(entry && entry.localName);
+  if (name && localName && localName.toLowerCase() !== name.toLowerCase()) {
+    return `${name} (${localName})`;
+  }
+  return name || localName || "Public holiday";
+}
+
+// Keep only well-formed Nager.Date entries, normalizing optional fields so later code never throws on
+// unexpected payload shapes. Returns null when the payload itself is not an array.
+function sanitizeHolidayEntries(data) {
+  if (!Array.isArray(data)) return null;
+  const out = [];
+  for (const entry of data) {
+    if (!entry || typeof entry !== "object") continue;
+    if (typeof entry.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(entry.date)) continue;
+    out.push({
+      date: entry.date,
+      name: cleanHolidayText(entry.name),
+      localName: cleanHolidayText(entry.localName),
+      global: entry.global === true,
+      counties: Array.isArray(entry.counties) ? entry.counties.filter((c) => typeof c === "string") : null,
+      types: Array.isArray(entry.types) ? entry.types.filter((t) => typeof t === "string") : null,
+    });
+  }
+  if (data.length > 0 && out.length === 0) return null;
+  return out;
+}
+
+function getRegionSubdivisions(region) {
+  if (!region || !region.subdivision) return [];
+  return [region.subdivision].concat(Array.isArray(region.extraSubdivisions) ? region.extraSubdivisions : []);
+}
+
+// Filter Nager.Date PublicHolidays entries for a given region into Map<YYYY-MM-DD, label>.
+function extractRegionHolidays(entries, region) {
+  const map = new Map();
+  if (!Array.isArray(entries) || !region) return map;
+  const subdivisions = getRegionSubdivisions(region);
+  const namesByDate = new Map(); // date -> Set of lower-cased base names already merged
+  for (const entry of entries) {
+    if (!entry || typeof entry.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(entry.date)) continue;
+    const types = Array.isArray(entry.types) && entry.types.length > 0 ? entry.types : ["Public"];
+    if (!types.includes("Public") && !types.includes("Bank")) continue;
+
+    const counties = Array.isArray(entry.counties) ? entry.counties : [];
+    const matchesScope = entry.global === true ||
+      (subdivisions.length > 0 && subdivisions.some((s) => counties.includes(s)));
+    if (!matchesScope) continue;
+
+    const display = formatHolidayDisplayName(entry);
+    const baseName = (cleanHolidayText(entry.name) || cleanHolidayText(entry.localName) || display).toLowerCase();
+    if (!map.has(entry.date)) {
+      map.set(entry.date, display);
+      namesByDate.set(entry.date, new Set([baseName]));
+    } else if (!namesByDate.get(entry.date).has(baseName)) {
+      namesByDate.get(entry.date).add(baseName);
+      map.set(entry.date, `${map.get(entry.date)} / ${display}`);
+    }
+  }
+  return map;
+}
+
+function holidayCacheKey(countryCode, year) {
+  return `${countryCode}:${year}`;
+}
+
+// Returns validated live entries for a country/year, or null. Corrupt sessionStorage values are evicted.
+function readCachedHolidayYear(countryCode, year) {
+  const cacheKey = holidayCacheKey(countryCode, year);
+  if (holidayYearCache.has(cacheKey)) {
+    return holidayYearCache.get(cacheKey);
+  }
+  const storage = getSafeHolidaySessionStorage();
+  if (!storage) return null;
+  const storageKey = HOLIDAY_CACHE_PREFIX + cacheKey;
+  let raw;
+  try {
+    raw = storage.getItem(storageKey);
+  } catch (_e) {
+    return null;
+  }
+  if (!raw) return null;
+  let entries;
+  try {
+    entries = sanitizeHolidayEntries(JSON.parse(raw));
+  } catch (_e) {
+    entries = null;
+  }
+  if (!entries || entries.length === 0) {
+    try {
+      storage.removeItem(storageKey);
+    } catch (_e) {
+      // Ignore storage errors
+    }
+    return null;
+  }
+  holidayYearCache.set(cacheKey, entries);
+  return entries;
+}
+
+function evictHolidayStorageEntries(storage) {
+  try {
+    const keys = [];
+    for (let i = 0; i < storage.length; i++) {
+      const key = storage.key(i);
+      if (key && key.startsWith(HOLIDAY_CACHE_PREFIX)) keys.push(key);
+    }
+    for (const key of keys) storage.removeItem(key);
+  } catch (_e) {
+    // Ignore storage errors
+  }
+}
+
+function writeCachedHolidayYear(countryCode, year, entries) {
+  const cacheKey = holidayCacheKey(countryCode, year);
+  holidayYearCache.set(cacheKey, entries);
+  // Empty payloads stay memory-only so a transient upstream glitch is not persisted for the session.
+  if (entries.length === 0) return;
+  const storage = getSafeHolidaySessionStorage();
+  if (!storage) return;
+  const storageKey = HOLIDAY_CACHE_PREFIX + cacheKey;
+  const value = JSON.stringify(entries);
+  try {
+    storage.setItem(storageKey, value);
+  } catch (_e) {
+    // Likely QuotaExceededError (sessionStorage is shared with archive caches): drop older holiday
+    // entries and retry once; the in-memory cache still serves this session either way.
+    evictHolidayStorageEntries(storage);
+    try {
+      storage.setItem(storageKey, value);
+    } catch (_e2) {
+      // Ignore quota or disabled storage errors
+    }
+  }
+}
+
+// Returns { entries, usedFallback } from live or offline caches without touching the network, or null.
+function getHolidayYearRecord(countryCode, year) {
+  const live = readCachedHolidayYear(countryCode, year);
+  if (live) return { entries: live, usedFallback: false };
+  const fallback = holidayFallbackCache.get(holidayCacheKey(countryCode, year));
+  if (fallback) return { entries: fallback.entries, usedFallback: true };
+  return null;
+}
+
+async function fetchHolidayJson(url) {
+  const controller = typeof AbortController === "function" && typeof setTimeout === "function"
+    ? new AbortController()
+    : null;
+  const timer = controller ? setTimeout(() => controller.abort(), HOLIDAY_FETCH_TIMEOUT_MS) : null;
+  try {
+    const res = await fetch(url, controller ? { signal: controller.signal } : undefined);
+    if (!res || !res.ok) {
+      throw new Error(`HTTP ${res ? res.status : 0}`);
+    }
+    return await res.json();
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function fetchHolidayYearEntries(countryCode, year) {
+  const cacheKey = holidayCacheKey(countryCode, year);
+  const live = readCachedHolidayYear(countryCode, year);
+  if (live) return { entries: live, usedFallback: false };
+
+  // A recent offline fallback is served as-is; once it is older than the backoff, retry the live API.
+  const fallback = holidayFallbackCache.get(cacheKey);
+  if (fallback && Date.now() - fallback.createdAt < HOLIDAY_FALLBACK_RETRY_MS) {
+    return { entries: fallback.entries, usedFallback: true };
+  }
+
+  if (holidayInflight.has(cacheKey)) {
+    return holidayInflight.get(cacheKey);
+  }
+
+  const request = (async () => {
+    try {
+      const url = `https://date.nager.at/api/v3/PublicHolidays/${encodeURIComponent(String(year))}/${encodeURIComponent(countryCode)}`;
+      const entries = sanitizeHolidayEntries(await fetchHolidayJson(url));
+      if (!entries) {
+        throw new Error("Invalid holiday payload");
+      }
+      writeCachedHolidayYear(countryCode, year, entries);
+      holidayFallbackCache.delete(cacheKey);
+      return { entries, usedFallback: false };
+    } catch (err) {
+      if (countryCode === "CH") {
+        const entries = computeSwissHolidaysFallback(year);
+        holidayFallbackCache.set(cacheKey, { entries, createdAt: Date.now() });
+        return { entries, usedFallback: true };
+      }
+      throw err;
+    } finally {
+      holidayInflight.delete(cacheKey);
+    }
+  })();
+
+  holidayInflight.set(cacheKey, request);
+  return request;
+}
+
+function getLoadedHolidaysForYears(years, regionId) {
+  const region = getHolidayRegion(regionId);
+  const combined = new Map();
+  if (!region) return combined;
+  for (const year of years) {
+    const record = getHolidayYearRecord(region.countryCode, year);
+    if (!record) continue;
+    for (const [dateKey, name] of extractRegionHolidays(record.entries, region)) {
+      combined.set(dateKey, name);
+    }
+  }
+  return combined;
+}
+
+// Format a sorted list of years, collapsing only consecutive runs: [2024, 2025, 2027] -> "2024–2025, 2027".
+function formatYearList(years) {
+  const parts = [];
+  let i = 0;
+  while (i < years.length) {
+    let j = i;
+    while (j + 1 < years.length && years[j + 1] === years[j] + 1) j++;
+    parts.push(i === j ? String(years[i]) : `${years[i]}–${years[j]}`);
+    i = j + 1;
+  }
+  return parts.join(", ");
+}
 
 // Timestamps (Unix seconds) of the user's moves in a daily game, reconstructed
 // by accumulating per-move durations from the game start (see computeDurations).
@@ -77,12 +434,7 @@ function buildDayIntervals(games, username) {
         }
         probe = nextProbe;
       }
-      const key =
-        dayStart.getFullYear() +
-        "-" +
-        String(dayStart.getMonth() + 1).padStart(2, "0") +
-        "-" +
-        String(dayStart.getDate()).padStart(2, "0");
+      const key = formatIsoDateParts(dayStart.getFullYear(), dayStart.getMonth() + 1, dayStart.getDate());
       if (!days.has(key)) days.set(key, { date: dayStart, intervals: [] });
       const from = localTimeSeconds(cur);
       days.get(key).intervals.push({ from, to: from + segEnd - cur, kind, label, ts: cur, moveTs, game });
@@ -106,6 +458,17 @@ function buildDayIntervals(games, username) {
   return days;
 }
 
+function getYearsFromDayKeys(dayKeys) {
+  const years = new Set();
+  for (const key of dayKeys) {
+    const yr = Number(String(key).slice(0, 4));
+    if (Number.isFinite(yr) && yr >= 1970 && yr <= 2200) {
+      years.add(yr);
+    }
+  }
+  return Array.from(years).sort((a, b) => a - b);
+}
+
 // Format seconds since local midnight as HH:MM; preserves 24:00 for intervals ending at midnight.
 function fmtTod(secs, isEnd) {
   const m = Math.round(secs / 60);
@@ -126,13 +489,54 @@ function buildMarkerDescription(iv, username) {
   return `${base} (vs ${perspective.opponent}${outcomeText})`;
 }
 
+function getMarkerClassName(iv) {
+  if (iv.kind === "move") return "tod-move";
+  const tc = String((iv.game && iv.game.time_class) || iv.label || "").toLowerCase();
+  if (tc === "bullet" || tc === "blitz" || tc === "rapid") {
+    return `tod-block tod-block-${tc}`;
+  }
+  return "tod-block";
+}
+
+function hideTooltip(tip) {
+  if (tip) tip.style.display = "none";
+}
+
+function attachTooltipEvents(target, tip, tipText) {
+  target.addEventListener("focus", () => {
+    const rect = target.getBoundingClientRect();
+    tip.textContent = tipText;
+    positionTooltip(tip, rect.left, rect.bottom, 12, 12);
+  });
+  target.addEventListener("blur", () => {
+    hideTooltip(tip);
+  });
+  target.addEventListener("mousemove", (e) => {
+    tip.textContent = tipText;
+    positionTooltip(tip, e.clientX, e.clientY, 12, 12);
+  });
+  target.addEventListener("mouseleave", () => {
+    if (document.activeElement !== target) hideTooltip(tip);
+  });
+}
+
+// Memoized wrapper: renderChart and the holiday loader share one buildDayIntervals pass per games array.
+function getDayIntervals(games, username) {
+  if (dayIntervalsMemo && dayIntervalsMemo.games === games && dayIntervalsMemo.username === username) {
+    return dayIntervalsMemo;
+  }
+  const days = buildDayIntervals(games, username);
+  dayIntervalsMemo = { games, username, days, years: getYearsFromDayKeys(days.keys()) };
+  return dayIntervalsMemo;
+}
+
 function renderChart(games, username) {
   const chart = el("todChart");
   const empty = el("tod-empty");
   const tip = el("todTooltip");
-  if (tip) tip.style.display = "none";
+  hideTooltip(tip);
 
-  const days = buildDayIntervals(games, username);
+  const { days, years } = getDayIntervals(games, username);
   if (days.size === 0) {
     chart.innerHTML = "";
     chart.style.display = "none";
@@ -158,59 +562,313 @@ function renderChart(games, username) {
   chart.appendChild(axis);
 
   const keys = Array.from(days.keys()).sort().reverse();
+  const holidayMap = getLoadedHolidaysForYears(years, selectedHolidayRegion);
+
   for (const key of keys) {
     const { date, intervals } = days.get(key);
+    const dayOfWeek = date.getDay();
+    const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
+    const holidayName = holidayMap.get(key) || null;
+
     const row = document.createElement("div");
-    row.className = "tod-row";
+    const rowClasses = ["tod-row", isWeekend ? "tod-row-weekend" : "tod-row-weekday"];
+    if (holidayName) rowClasses.push("tod-row-holiday");
+    row.className = rowClasses.join(" ");
+
     const label = document.createElement("div");
     label.className = "tod-label";
-    label.textContent = date.toLocaleDateString(undefined, {
+    const formattedDate = date.toLocaleDateString(undefined, {
       weekday: "short",
       year: "numeric",
       month: "short",
       day: "numeric",
     });
+    label.textContent = formattedDate;
+    if (holidayName) {
+      // role="note" (not a bare generic <div>) with the holiday name as visually hidden text, so
+      // screen readers announce it; the custom tooltip replaces a native title to avoid double tooltips.
+      label.tabIndex = 0;
+      label.setAttribute("role", "note");
+      label.setAttribute("data-holiday", holidayName);
+      const hidden = document.createElement("span");
+      hidden.className = "tod-visually-hidden";
+      hidden.textContent = ` — Public holiday: ${holidayName}`;
+      label.appendChild(hidden);
+      attachTooltipEvents(label, tip, `${formattedDate}\nPublic holiday: ${holidayName}`);
+    }
+
     const track = document.createElement("div");
     track.className = "tod-track";
     for (const iv of intervals) {
       const reviewUrl = iv.game ? buildGameReviewUrl(iv.game, username) : null;
       const b = document.createElement(reviewUrl ? "a" : "div");
-      b.className = iv.kind === "move" ? "tod-move" : "tod-block";
+      b.className = getMarkerClassName(iv);
       b.style.left = (iv.from / DAY_SECONDS * 100) + "%";
       b.style.width = ((iv.to - iv.from) / DAY_SECONDS * 100) + "%";
 
       const text = buildMarkerDescription(iv, username);
       if (reviewUrl) {
         b.href = reviewUrl;
-        b.setAttribute("aria-label", `${label.textContent}: ${text} — review move times`);
+        b.setAttribute("aria-label", `${formattedDate}: ${text} — review move times`);
       } else {
         b.tabIndex = 0;
         b.setAttribute("role", "img");
-        b.setAttribute("aria-label", `${label.textContent}: ${text}`);
+        b.setAttribute("aria-label", `${formattedDate}: ${text}`);
       }
 
       const tipText = reviewUrl ? `${text}\nClick to review move times` : text;
-
-      b.addEventListener("focus", () => {
-        const rect = b.getBoundingClientRect();
-        tip.textContent = tipText;
-        positionTooltip(tip, rect.left, rect.bottom, 12, 12);
-      });
-      b.addEventListener("blur", () => {
-        tip.style.display = "none";
-      });
-      b.addEventListener("mousemove", (e) => {
-        tip.textContent = tipText;
-        positionTooltip(tip, e.clientX, e.clientY, 12, 12);
-      });
-      b.addEventListener("mouseleave", () => {
-        if (document.activeElement !== b) tip.style.display = "none";
-      });
+      attachTooltipEvents(b, tip, tipText);
       track.appendChild(b);
     }
     row.appendChild(label);
     row.appendChild(track);
     chart.appendChild(row);
+  }
+}
+
+// state: "loaded" shows the swatch, "loading" shows it with a loading note, anything else hides it.
+function updateHolidayLegend(state) {
+  const item = el("holidayLegendItem");
+  const label = el("holidayLegendLabel");
+  if (!item || !label) return;
+  const region = getHolidayRegion(selectedHolidayRegion);
+  if (!region || (state !== "loaded" && state !== "loading")) {
+    item.style.display = "none";
+    label.textContent = "Public holiday";
+  } else {
+    item.style.display = "";
+    label.textContent = state === "loading"
+      ? `Public holiday (${region.shortLabel}, loading…)`
+      : `Public holiday (${region.shortLabel})`;
+  }
+}
+
+function isSettingsDialogOpen() {
+  const dialog = el("settingsDialog");
+  return Boolean(dialog && dialog.open);
+}
+
+function setHolidayStatus(message, isError) {
+  setStatusMessage(el("holidayStatus"), message, isError);
+  // The dialog's own live region is not announced once the dialog closes, so mirror results to an
+  // off-dialog live region while it is closed.
+  const announce = el("holidayAnnounce");
+  if (announce) announce.textContent = isSettingsDialogOpen() ? "" : (message || "");
+}
+
+async function ensureHolidaysForActiveGames(opts) {
+  const options = opts || {};
+  const region = getHolidayRegion(selectedHolidayRegion);
+  const generation = ++holidayGeneration;
+  const gamesGeneration = sessionGeneration;
+  const hasGames = sessionGames.length > 0;
+  const canRender = () => gamesGeneration === sessionGeneration && sessionGames.length > 0;
+
+  if (!region) {
+    updateHolidayLegend(null);
+    setHolidayStatus("", false);
+    if (options.rerender && hasGames) {
+      renderChart(sessionGames, sessionUsername);
+    }
+    return;
+  }
+
+  const years = hasGames
+    ? getDayIntervals(sessionGames, sessionUsername).years
+    : [new Date().getFullYear()];
+  const effectiveYears = years.length > 0 ? years : [new Date().getFullYear()];
+  const missingYears = effectiveYears.filter((yr) => !getHolidayYearRecord(region.countryCode, yr));
+  const hadExpiredFallback = effectiveYears.some((yr) => {
+    if (readCachedHolidayYear(region.countryCode, yr)) return false;
+    const fb = holidayFallbackCache.get(holidayCacheKey(region.countryCode, yr));
+    return Boolean(fb && Date.now() - fb.createdAt >= HOLIDAY_FALLBACK_RETRY_MS);
+  });
+
+  if (missingYears.length > 0) {
+    updateHolidayLegend("loading");
+    setHolidayStatus(`Loading public holidays for ${region.label}...`, false);
+    // Re-render right away so the previous region's highlights don't linger under the new legend
+    // while the network request is in flight (only already-cached years of the new region show).
+    if (options.rerender && canRender()) {
+      renderChart(sessionGames, sessionUsername);
+    }
+  }
+
+  const results = await Promise.allSettled(
+    effectiveYears.map((yr) => fetchHolidayYearEntries(region.countryCode, yr))
+  );
+  if (generation !== holidayGeneration) return;
+
+  const loadedYears = [];
+  const failedYears = [];
+  let anyFallback = false;
+  results.forEach((r, i) => {
+    if (r.status === "fulfilled") {
+      loadedYears.push(effectiveYears[i]);
+      if (r.value && r.value.usedFallback) anyFallback = true;
+    } else {
+      failedYears.push(effectiveYears[i]);
+    }
+  });
+
+  if (loadedYears.length === 0) {
+    updateHolidayLegend(null);
+    setHolidayStatus(`Could not load public holidays for ${region.label}.`, true);
+  } else {
+    updateHolidayLegend("loaded");
+    const count = getLoadedHolidaysForYears(loadedYears, region.id).size;
+    const holidayWord = count === 1 ? "public holiday" : "public holidays";
+    const fallbackNote = anyFallback ? " (offline calendar)" : "";
+    const failedNote = failedYears.length > 0 ? ` Could not load ${formatYearList(failedYears)}.` : "";
+    setHolidayStatus(
+      `Loaded ${count} ${holidayWord} for ${region.label} (${formatYearList(loadedYears)})${fallbackNote}.${failedNote}`,
+      failedYears.length > 0
+    );
+  }
+
+  if (canRender() && (options.rerender || missingYears.length > 0 || hadExpiredFallback)) {
+    renderChart(sessionGames, sessionUsername);
+  }
+}
+
+async function setHolidayRegion(regionId) {
+  const cleanId = getHolidayRegion(regionId) ? regionId : "";
+  selectedHolidayRegion = cleanId;
+  const select = el("holidayCountrySelect");
+  if (select) select.value = cleanId;
+
+  const storage = getSafeLocalStorage();
+  if (storage) {
+    try {
+      if (cleanId) storage.setItem(HOLIDAY_REGION_STORAGE_KEY, cleanId);
+      else storage.removeItem(HOLIDAY_REGION_STORAGE_KEY);
+    } catch (_e) {
+      // Ignore storage write errors
+    }
+  }
+
+  await ensureHolidaysForActiveGames({ rerender: true });
+}
+
+let settingsReturnFocus = null;
+
+function handleFallbackDialogKeydown(e) {
+  if (e && e.key === "Escape") closeSettingsDialog();
+}
+
+function openSettingsDialog() {
+  const dialog = el("settingsDialog");
+  if (!dialog) return;
+  if (!dialog.open) {
+    settingsReturnFocus = document.activeElement || null;
+    if (typeof dialog.showModal === "function") {
+      dialog.showModal();
+    } else {
+      // Fallback for browsers without <dialog>: emulate modal semantics, focus, and Escape handling.
+      dialog.open = true;
+      dialog.style.display = "block";
+      dialog.setAttribute("role", "dialog");
+      dialog.setAttribute("aria-modal", "true");
+      if (typeof document.addEventListener === "function") {
+        document.addEventListener("keydown", handleFallbackDialogKeydown);
+      }
+      const select = el("holidayCountrySelect");
+      if (select && typeof select.focus === "function") select.focus();
+    }
+  }
+  const announce = el("holidayAnnounce");
+  if (announce) announce.textContent = "";
+  // Load lazily: the holiday API is only contacted once the user has games or opens the settings.
+  // Skip while a load is already in flight so we don't supersede a games-driven multi-year load.
+  if (selectedHolidayRegion && holidayInflight.size === 0) {
+    ensureHolidaysForActiveGames({ rerender: false });
+  }
+}
+
+function closeSettingsDialog() {
+  const dialog = el("settingsDialog");
+  if (!dialog) return;
+  if (typeof dialog.close === "function") {
+    if (dialog.open) dialog.close();
+  } else {
+    dialog.open = false;
+    dialog.style.display = "none";
+    if (typeof document.removeEventListener === "function") {
+      document.removeEventListener("keydown", handleFallbackDialogKeydown);
+    }
+    if (settingsReturnFocus && typeof settingsReturnFocus.focus === "function") {
+      settingsReturnFocus.focus();
+    }
+  }
+  settingsReturnFocus = null;
+}
+
+// Only treat clicks whose coordinates fall outside the dialog box as backdrop clicks, so text
+// selections released outside or clicks on the dialog's own padding/scrollbar don't close it.
+function isBackdropClick(dialog, e) {
+  if (!e || e.target !== dialog) return false;
+  if (typeof e.clientX !== "number" || typeof e.clientY !== "number") return true;
+  const rect = dialog.getBoundingClientRect();
+  const right = rect.right !== undefined ? rect.right : rect.left + rect.width;
+  const top = rect.top !== undefined ? rect.top : rect.bottom - rect.height;
+  return e.clientX < rect.left || e.clientX > right || e.clientY < top || e.clientY > rect.bottom;
+}
+
+function initSettingsUI() {
+  const select = el("holidayCountrySelect");
+  if (select && typeof document.createElement === "function" && typeof select.appendChild === "function") {
+    select.innerHTML = "";
+    const noneOpt = document.createElement("option");
+    noneOpt.value = "";
+    noneOpt.textContent = "None (weekdays & weekends only)";
+    select.appendChild(noneOpt);
+    for (const region of HOLIDAY_REGIONS) {
+      const opt = document.createElement("option");
+      opt.value = region.id;
+      opt.textContent = region.label;
+      select.appendChild(opt);
+    }
+  }
+
+  const storage = getSafeLocalStorage();
+  if (storage) {
+    try {
+      const saved = storage.getItem(HOLIDAY_REGION_STORAGE_KEY) || "";
+      if (getHolidayRegion(saved)) {
+        selectedHolidayRegion = saved;
+      }
+    } catch (_e) {
+      // Ignore storage read errors
+    }
+  }
+
+  if (select) {
+    select.value = selectedHolidayRegion;
+    select.addEventListener("change", () => {
+      setHolidayRegion(select.value);
+    });
+  }
+
+  updateHolidayLegend(null);
+
+  el("settingsBtn").addEventListener("click", openSettingsDialog);
+  el("closeSettingsBtn").addEventListener("click", closeSettingsDialog);
+  el("doneSettingsBtn").addEventListener("click", closeSettingsDialog);
+
+  const dialog = el("settingsDialog");
+  if (dialog) {
+    dialog.addEventListener("click", (e) => {
+      if (isBackdropClick(dialog, e)) {
+        closeSettingsDialog();
+      }
+    });
+  }
+
+  // WCAG 1.4.13: dismiss hover- or focus-triggered tooltips on Escape without moving pointer/focus.
+  if (typeof document.addEventListener === "function") {
+    document.addEventListener("keydown", (e) => {
+      if (e && e.key === "Escape") hideTooltip(el("todTooltip"));
+    });
   }
 }
 
@@ -294,6 +952,10 @@ async function loadArchivesForUser(username) {
     updateStatusText();
     updateLoadMoreButton();
     renderChart(sessionGames, cleanUser);
+    if (loadBtn) loadBtn.disabled = false;
+    if (selectedHolidayRegion) {
+      await ensureHolidaysForActiveGames({ rerender: false });
+    }
   } catch (err) {
     if (generation !== sessionGeneration) return;
     setStatusMessage(el("status"), "Error: " + (err instanceof Error ? err.message : String(err)), true);
@@ -322,6 +984,9 @@ async function loadAdditionalDays() {
     updateStatusText();
     updateLoadMoreButton();
     renderChart(sessionGames, sessionUsername);
+    if (selectedHolidayRegion) {
+      await ensureHolidaysForActiveGames({ rerender: false });
+    }
   } catch (err) {
     if (generation !== sessionGeneration) return;
     setStatusMessage(el("status"), "Error: " + (err instanceof Error ? err.message : String(err)), true);
@@ -343,6 +1008,8 @@ el("loadMoreBtn").addEventListener("click", loadAdditionalDays);
 el("username").addEventListener("keydown", (e) => {
   if (e.key === "Enter") el("loadGamesBtn").click();
 });
+
+initSettingsUI();
 
 (function () {
   const u = getUsernameFromUrl();

@@ -20,7 +20,8 @@ The app provides three linked views that share the loaded username (`?user=<user
    - Click any game bar to open its move-by-move review in `index.html` (or `Shift+click` to open on Chess.com).
 
 3. **Time of Day (`time_of_day.html`)**
-   - Plots a 24-hour local wall-clock timeline per calendar day (handling midnight crossings and daylight-saving transitions), distinguishing live game spans from reconstructed daily-game move timestamps.
+   - Plots a 24-hour local wall-clock timeline per calendar day (handling midnight crossings and daylight-saving transitions), distinguishing bullet, blitz, and rapid live game spans from reconstructed daily-game move timestamps.
+   - Visually differentiates weekdays, weekends, and optional public holidays (configurable via a Settings dialog covering major countries and regions, including Swiss Canton Zurich).
    - Keyboard-accessible markers with tooltips and one-click navigation into the Move-Time Visualizer.
 
 ## Keyboard Shortcuts (`index.html`)
