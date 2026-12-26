@@ -1,9 +1,40 @@
 body {
-  font-family: system-ui, -apple-system, Segoe UI, Roboto, "Helvetica Neue", Arial;
+  font-family: system-ui, -apple-system, Segoe UI, Roboto, "Helvetica Neue", Arial, sans-serif;
   padding: 12px;
   max-width: 1100px;
   margin: auto;
   color: #111;
+}
+
+/* Shared cross-page navigation */
+.site-nav {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid #e5e5e5;
+}
+
+.nav-link {
+  text-decoration: none;
+  color: #333;
+  font-size: 0.9rem;
+  font-weight: 500;
+  padding: 7px 12px;
+  border-radius: 6px;
+  background: #f4f5f7;
+  transition: background 0.15s, color 0.15s;
+}
+
+.nav-link:hover {
+  background: #e6e9ef;
+  color: #111;
+}
+
+.nav-link.active {
+  background: #0b6bcb;
+  color: #fff;
 }
 
 h1 {
@@ -36,6 +67,7 @@ h1 {
 .btn-short {
   display: inline;
 }
+
 .btn-full {
   display: none;
 }
@@ -53,7 +85,6 @@ h1 {
   gap: 6px;
 }
 
-/* Game select row: label + select on same line */
 .game-select-row {
   display: flex;
   flex-direction: row;
@@ -61,10 +92,51 @@ h1 {
   gap: 6px;
 }
 
-.game-select-label {
-  white-space: nowrap;
+.filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.filter-row select {
+  width: auto;
+  min-width: 155px;
   font-size: 0.9rem;
-  color: #555;
+  padding: 4px 8px;
+}
+
+.filter-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.9rem;
+  color: #333;
+  cursor: pointer;
+  user-select: none;
+}
+
+.secondary-btn {
+  padding: 4px 10px;
+  font-size: 0.88rem;
+  border: 1px solid #ccc;
+  border-radius: 5px;
+  background: #f7f7f7;
+}
+
+.secondary-btn:hover:not(:disabled) {
+  background: #eaeaea;
+}
+
+.game-ext-link {
+  margin-left: auto;
+  color: #0066cc;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.game-ext-link:hover {
+  text-decoration: underline;
 }
 
 .controls-input-group {
@@ -98,6 +170,92 @@ select {
   min-width: 0;
 }
 
+/* Shared legend styles across Daily Timeline and Time of Day */
+.legend {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-bottom: 10px;
+  font-size: 0.82rem;
+}
+
+.legend-item {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.legend-swatch {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+
+.legend-hint {
+  color: #666;
+}
+
+/* Per-game time summary card */
+.game-stats-card {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid #e0e4ea;
+  border-radius: 8px;
+  background: #f9fbfd;
+  font-size: 0.86rem;
+}
+
+.stats-side {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.stats-side-title {
+  font-weight: 600;
+  color: #222;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.stats-side-user .stats-side-title {
+  color: #0b6bcb;
+}
+
+.stats-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  color: #444;
+  font-variant-numeric: tabular-nums;
+}
+
+.stats-trouble {
+  color: #b83227;
+  font-weight: 500;
+}
+
+.longest-move-btn {
+  padding: 1px 6px;
+  font-size: 0.82rem;
+  border: 1px solid #c6d4e6;
+  border-radius: 4px;
+  background: #fff;
+  color: #0b6bcb;
+  cursor: pointer;
+}
+
+.longest-move-btn:hover {
+  background: #eef5ff;
+}
+
 .layout {
   display: flex;
   flex-direction: column;
@@ -113,6 +271,62 @@ select {
   width: 100%;
   max-width: 420px;
   margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* Player bars above and below the board */
+.player-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: #f5f6f8;
+  border: 1px solid #e4e6eb;
+  font-size: 0.88rem;
+}
+
+.player-bar-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.player-name {
+  font-weight: 600;
+  color: #222;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 170px;
+}
+
+.player-rating {
+  color: #666;
+  font-size: 0.82rem;
+}
+
+.player-clock {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  font-size: 0.86rem;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: #e9ecef;
+  color: #222;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.player-clock-low {
+  background: #fde8e8;
+  color: #b82020;
 }
 
 .board-wrap {
@@ -188,11 +402,6 @@ select {
   pointer-events: none;
 }
 
-.info {
-  margin-bottom: 8px;
-  font-size: 0.95rem;
-}
-
 .moves-list {
   max-height: 38vh;
   overflow: auto;
@@ -216,27 +425,35 @@ select {
   background: #f7f7f7;
 }
 
+.move-row:focus-visible {
+  outline: 2px solid #005fcc;
+  outline-offset: -1px;
+}
+
 .move-row.active {
-  background: #f7f7f7;
+  background: #eef6ff;
   outline: 1px solid #2b9cff;
 }
 
 .move-number {
-  width: 32px;
+  width: 36px;
   text-align: right;
   color: #555;
+  flex-shrink: 0;
 }
 
 .move-san {
-  width: 90px;
+  width: 76px;
+  flex-shrink: 0;
 }
 
 .move-row-user .move-san {
-  color: #2b9cff;
+  color: #0b6bcb;
+  font-weight: 500;
 }
 
 .move-row-opponent .move-san {
-  color: #777;
+  color: #666;
 }
 
 .bar-wrap {
@@ -277,13 +494,22 @@ select {
 
 .move-navigation {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
   margin-top: 10px;
 }
 
 .move-navigation button {
-  font-size: 1.25rem;
+  font-size: 1.15rem;
+}
+
+.board-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
 }
 
 .small {
@@ -291,39 +517,19 @@ select {
   color: #555;
 }
 
-.loading {
-  color: #555;
-}
-
 .error {
   color: #c00;
+  font-weight: 500;
 }
 
-footer {
-  margin-top: 18px;
-  font-size: 0.85rem;
-  color: #666;
-}
-
-/* Captured pieces display below the board */
-.captured-pieces {
-  margin-top: 6px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-height: 36px;
-}
-
-.captured-row {
-  display: flex;
+.captured-inline {
+  display: inline-flex;
   align-items: center;
-  min-height: 16px;
-  flex-wrap: wrap;
-  gap: 1px;
+  gap: 2px;
 }
 
 .captured-glyphs {
-  display: flex;
+  display: inline-flex;
   flex-wrap: wrap;
   gap: 0;
   line-height: 1;
@@ -331,7 +537,7 @@ footer {
 
 .cap-piece {
   font-family: "Segoe UI Symbol", "Noto Sans Symbols2", "DejaVu Sans", "Arial Unicode MS", sans-serif;
-  font-size: 18px;
+  font-size: 16px;
   line-height: 1;
 }
 
@@ -349,11 +555,10 @@ footer {
 }
 
 .captured-delta {
-  font-size: 0.85rem;
+  font-size: 0.8rem;
   font-weight: 600;
   color: #333;
-  margin-left: 6px;
-  align-self: center;
+  margin-left: 4px;
 }
 
 @media (min-width: 901px) {
@@ -362,10 +567,9 @@ footer {
   }
 
   h1 {
-    font-size: 2rem;
+    font-size: 1.85rem;
   }
 
-  /* On desktop, restore original layout: title above controls */
   .title-row {
     flex-direction: column;
     align-items: flex-start;
@@ -389,10 +593,6 @@ footer {
     flex-wrap: wrap;
   }
 
-  .controls-row label {
-    min-width: 145px;
-  }
-
   .controls-input-group {
     flex: 1;
     min-width: 0;
@@ -404,6 +604,10 @@ footer {
 
   select {
     max-width: 100%;
+  }
+
+  .moves-list {
+    max-height: 52vh;
   }
 
   .layout {
@@ -419,8 +623,17 @@ footer {
 }
 
 @media (max-width: 480px) {
+  .title-row {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .title-row-controls {
+    flex-basis: 100%;
+  }
+
   .piece {
-    font-size: 34px;
+    font-size: clamp(22px, 8.5vw, 34px);
   }
 
   .moves-list {

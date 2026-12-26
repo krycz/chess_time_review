@@ -10,49 +10,87 @@
 
     gtag('config', 'G-C0NQHLVE3C');
   </script>
-  
+
   <meta charset="utf-8" />
   <title>Chess.com Move-Time Visualizer</title>
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
+  <nav class="site-nav" aria-label="Views">
+    <a href="index.html" data-nav-page="index.html" class="nav-link active" aria-current="page">Move Times</a>
+    <a href="daily_game_timeline.html" data-nav-page="daily_game_timeline.html" class="nav-link">Daily Timeline</a>
+    <a href="time_of_day.html" data-nav-page="time_of_day.html" class="nav-link">Time of Day</a>
+  </nav>
+
   <div class="title-row">
     <h1>Chess Move-Time</h1>
     <div class="controls-input-group title-row-controls">
       <input id="username" type="text" aria-label="Chess.com username" placeholder="chess.com username" value="" />
-      <button id="loadGamesBtn"><span class="btn-full">Load recent games</span><span class="btn-short">Load</span></button>
+      <button id="loadGamesBtn" type="button"><span class="btn-full">Load recent games</span><span class="btn-short">Load</span></button>
     </div>
   </div>
+
   <div class="controls-stack">
-    <span id="status" class="small"></span>
+    <span id="status" class="small" role="status" aria-live="polite"></span>
+    <div class="filter-row">
+      <select id="timeClassFilter" aria-label="Filter by time control">
+        <option value="all">All time controls</option>
+        <option value="bullet">🚀 Bullet</option>
+        <option value="blitz">⚡ Blitz</option>
+        <option value="rapid">⏱️ Rapid</option>
+        <option value="daily">📅 Daily</option>
+      </select>
+      <label class="filter-toggle">
+        <input id="hideBotsCheckbox" type="checkbox" />
+        <span>Hide bots</span>
+      </label>
+      <button id="loadMoreBtn" type="button" class="secondary-btn" style="display:none">Load older games</button>
+      <a id="openGameLink" class="game-ext-link small" target="_blank" rel="noopener noreferrer" style="display:none">Chess.com ↗</a>
+    </div>
     <div class="controls-row game-select-row">
-      <select id="gamesSelect">
+      <select id="gamesSelect" aria-label="Select a game">
         <option value="">Load a user first</option>
       </select>
     </div>
   </div>
 
+  <div id="gameStatsCard" class="game-stats-card" style="display:none" aria-label="Game time summary"></div>
+
   <div class="layout">
     <div class="moves-panel">
       <div class="moves-list" id="movesList">Load a user and choose a game to see moves and durations.</div>
       <div class="move-navigation" aria-label="Move navigation">
-        <button id="prevMoveBtn" type="button" aria-label="Previous move">←</button>
-        <button id="nextMoveBtn" type="button" aria-label="Next move">→</button>
+        <button id="firstMoveBtn" type="button" aria-label="Start position" title="Start position (Home)">⏮</button>
+        <button id="prevMoveBtn" type="button" aria-label="Previous move" title="Previous move (←)">←</button>
+        <button id="nextMoveBtn" type="button" aria-label="Next move" title="Next move (→)">→</button>
+        <button id="lastMoveBtn" type="button" aria-label="Final move" title="Final move (End)">⏭</button>
+      </div>
+      <div class="board-toolbar">
+        <button id="flipBoardBtn" type="button" class="secondary-btn" aria-label="Flip board orientation" title="Flip board (F)">⇅ Flip board</button>
+        <label class="filter-toggle">
+          <input id="showAfterMoveCheckbox" type="checkbox" checked />
+          <span>Show position after move</span>
+        </label>
       </div>
     </div>
 
     <div class="board-panel">
+      <div id="topPlayerBar" class="player-bar" aria-label="Top player info"></div>
       <div class="board-wrap">
         <table id="board" class="board" aria-label="Chessboard"></table>
         <svg class="svg-overlay" id="svgOverlay" viewBox="0 0 100 100" preserveAspectRatio="none"></svg>
       </div>
-      <div id="capturedPieces" class="captured-pieces" aria-label="Captured pieces"></div>
+      <div id="bottomPlayerBar" class="player-bar" aria-label="Bottom player info"></div>
     </div>
   </div>
 
   <!-- chess.js from CDN (UMD build that exposes global `Chess`) -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
+  <script
+    src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"
+    integrity="sha384-aH7F59TKSh8OEAivbclch9UUnWn/Uy8AQlYYKzpVaQkAp8W6IF2VocW/knEeRwT0"
+    crossorigin="anonymous"
+  ></script>
   <script>
     // quick runtime check to help debugging if CDN build doesn't expose Chess
     if (typeof Chess === 'undefined' && typeof window !== 'undefined' && typeof window.Chess === 'undefined') {

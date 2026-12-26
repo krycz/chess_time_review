@@ -1,8 +1,25 @@
-// Helper utilities
+// Helper utilities shared across Move-Time Visualizer, Daily Game Timeline, and Time of Day pages.
 
 function el(id) {
   return document.getElementById(id);
 }
+
+const DRAW_RESULTS = new Set([
+  "agreed",
+  "repetition",
+  "stalemate",
+  "insufficient",
+  "50move",
+  "timevsinsufficient",
+]);
+
+const LOSS_RESULTS = new Set([
+  "checkmated",
+  "resigned",
+  "timeout",
+  "lose",
+  "abandoned",
+]);
 
 // Format seconds to "Nd H:MM:SS", "H:MM:SS" or "M:SS" display.
 // Durations are always expected to be non-negative; if a negative or
@@ -38,54 +55,299 @@ function fmtSeconds(s) {
 
 // Parse clock "D:HH:MM:SS", "H:MM:SS", "MM:SS" or "SS.s" to seconds.
 function parseClockToSeconds(s) {
-  if (!s) return null;
-  const rawParts = s.split(":");
-  if (rawParts.some((part) => part === "")) return null;
+  if (typeof s !== "string") return null;
+  const trimmed = s.trim();
+  if (!trimmed || trimmed.startsWith("-")) return null;
+  const rawParts = trimmed.split(":");
+  if (rawParts.length === 0 || rawParts.length > 4) return null;
+  if (rawParts.some((part) => part.trim() === "" || part.trim().startsWith("-"))) return null;
   const parts = rawParts.map((p) => Number(p));
-  if (parts.some((part) => !Number.isFinite(part))) return null;
+  if (parts.some((part) => !Number.isFinite(part) || part < 0)) return null;
   if (parts.length === 4) return parts[0] * 86400 + parts[1] * 3600 + parts[2] * 60 + parts[3];
   if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
   if (parts.length === 2) return parts[0] * 60 + parts[1];
-  return parts[0] || 0;
+  return parts[0];
 }
 
 // Parse a chess.com/PGN TimeControl string into { initial, increment } in seconds.
 // Supported formats:
 //  - "600"        -> 600s, no increment
-//  - "600+5"      -> 600s initial, 5s increment per move
+//  - "600+5"      -> 600s initial, 5s increment per move (supports fractional increments like "180+0.5")
 //  - "1/259200"   -> daily/correspondence: N days per move (converted to seconds), no increment
 // Returns { initial: number|null, increment: number }
 function parseTimeControl(tc) {
-  if (!tc) return { initial: null, increment: 0 };
-  // Generic moves-per-period / seconds format such as "1/259200".
+  if (!tc || typeof tc !== "string") return { initial: null, increment: 0 };
   if (tc.indexOf("/") > -1) {
     const [, secondsStr] = tc.split("/");
-    const seconds = parseInt(secondsStr, 10);
-    return { initial: Number.isFinite(seconds) ? seconds : null, increment: 0 };
+    const seconds = Number(secondsStr);
+    return { initial: Number.isFinite(seconds) && seconds >= 0 ? seconds : null, increment: 0 };
   }
   if (tc.indexOf("+") > -1) {
     const [initStr, incStr] = tc.split("+");
-    const initial = parseInt(initStr, 10);
-    const increment = parseInt(incStr, 10);
+    const initial = Number(initStr);
+    const increment = Number(incStr);
     return {
-      initial: Number.isFinite(initial) ? initial : null,
-      increment: Number.isFinite(increment) ? increment : 0,
+      initial: Number.isFinite(initial) && initial >= 0 ? initial : null,
+      increment: Number.isFinite(increment) && increment >= 0 ? increment : 0,
     };
   }
-  const initial = parseInt(tc, 10);
-  return { initial: Number.isFinite(initial) ? initial : null, increment: 0 };
+  const initial = Number(tc);
+  return { initial: Number.isFinite(initial) && initial >= 0 ? initial : null, increment: 0 };
 }
 
-// Extract tag value from PGN tags
+// Extract only the leading PGN header tag section (stops at the first non-tag line / movetext).
+function extractPgnHeaderBlock(pgn) {
+  if (!pgn || typeof pgn !== "string") return "";
+  const lines = pgn.split(/\r?\n/);
+  const headerLines = [];
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed === "") {
+      if (headerLines.length > 0) break;
+      continue;
+    }
+    if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+      headerLines.push(trimmed);
+    } else {
+      break;
+    }
+  }
+  return headerLines.join("\n");
+}
+
+// Extract tag value from PGN header tags only (never scans movetext comments).
 function getPgnTag(pgn, tag) {
-  const re = new RegExp("\\[" + tag + "\\s+\"([^\"]+)\"\\]");
-  const m = pgn.match(re);
-  return m ? m[1] : null;
+  if (!pgn || !tag) return null;
+  const headerBlock = extractPgnHeaderBlock(pgn);
+  if (!headerBlock) return null;
+  const escapedTag = String(tag).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp("^\\[" + escapedTag + '\\s+"((?:\\\\.|[^"\\\\])*)"\\]$', "m");
+  const m = headerBlock.match(re);
+  if (!m || !m[1]) return null;
+  return m[1].replace(/\\(["\\])/g, "$1");
+}
+
+// Parse PGN UTC date + time tags (e.g. Date/StartTime, UTCDate/UTCTime, EndDate/EndTime) to Unix seconds.
+// Validates calendar boundaries so invalid dates like 2026.02.31 return null instead of rolling over.
+function parsePgnTimestamp(pgn, dateTag, timeTag) {
+  const d = getPgnTag(pgn, dateTag);
+  const t = getPgnTag(pgn, timeTag);
+  if (!d || !t || /\?/.test(d) || /\?/.test(t)) return null;
+  const dm = d.trim().match(/^(\d{4})[.-](\d{1,2})[.-](\d{1,2})$/);
+  const tm = t.trim().match(/^(\d{1,2}):(\d{1,2})(?::(\d{1,2})(?:\.\d+)?)?$/);
+  if (!dm || !tm) return null;
+
+  const year = Number(dm[1]);
+  const month = Number(dm[2]);
+  const day = Number(dm[3]);
+  const hour = Number(tm[1]);
+  const minute = Number(tm[2]);
+  const second = tm[3] !== undefined ? Number(tm[3]) : 0;
+
+  if (
+    month < 1 || month > 12 ||
+    day < 1 || day > 31 ||
+    hour > 23 || minute > 59 || second > 59
+  ) {
+    return null;
+  }
+
+  const ms = Date.UTC(year, month - 1, day, hour, minute, second);
+  const check = new Date(ms);
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return Math.floor(ms / 1000);
+}
+
+// Determine a game's start timestamp in Unix seconds (UTC).
+// If fallbackDurationSec is provided and start time is absent, falls back to end_time - fallbackDurationSec.
+function getGameStartTime(game, fallbackDurationSec) {
+  if (!game) return null;
+  if (Number.isFinite(game.start_time)) return game.start_time;
+  const pgn = game.pgn || "";
+  const ts =
+    parsePgnTimestamp(pgn, "UTCDate", "StartTime") ||
+    parsePgnTimestamp(pgn, "Date", "StartTime") ||
+    parsePgnTimestamp(pgn, "UTCDate", "UTCTime") ||
+    parsePgnTimestamp(pgn, "Date", "UTCTime");
+  if (ts != null) return ts;
+  if (Number.isFinite(fallbackDurationSec) && Number.isFinite(game.end_time)) {
+    return game.end_time - fallbackDurationSec;
+  }
+  return null;
+}
+
+// Determine a game's end timestamp in Unix seconds (UTC).
+function getGameEndTime(game) {
+  if (!game) return null;
+  if (Number.isFinite(game.end_time)) return game.end_time;
+  const pgn = game.pgn || "";
+  return parsePgnTimestamp(pgn, "EndDate", "EndTime");
+}
+
+// Validate that an external game URL uses http(s) on chess.com (blocks javascript:, data:, and open redirects).
+function sanitizeChessComUrl(rawUrl) {
+  if (typeof rawUrl !== "string") return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+    const host = parsed.hostname.toLowerCase();
+    if (host !== "chess.com" && !host.endsWith(".chess.com")) return null;
+    return parsed.href;
+  } catch (_e) {
+    return null;
+  }
+}
+
+// Extract the validated Chess.com URL for a game from PGN [Link "..."] or game.url.
+function getGameUrl(game) {
+  if (!game) return null;
+  return sanitizeChessComUrl(getPgnTag(game.pgn || "", "Link")) || sanitizeChessComUrl(game.url);
+}
+
+// Extract a stable, URL-friendly identifier for a game (e.g. "live/123456" or "daily/98765").
+function getGameId(game) {
+  if (!game) return null;
+  const url = getGameUrl(game);
+  if (url) {
+    const m = url.match(/\/game\/((?:live|daily)\/\d+|\d+)/i);
+    if (m) return m[1].toLowerCase();
+    const tail = url.replace(/\/+$/, "").split("/").pop();
+    if (tail) return tail;
+  }
+  if (game.uuid) return String(game.uuid);
+  if (game.id != null) return String(game.id);
+  const endTs = getGameEndTime(game);
+  if (Number.isFinite(endTs)) return String(endTs);
+  return null;
+}
+
+// Match a game against a target ID from `?game=...` (supports "live/123", "123", uuid, or full URL).
+function matchesGameId(game, targetId) {
+  if (!game || !targetId) return false;
+  const cleanTarget = String(targetId).trim().toLowerCase();
+  if (!cleanTarget) return false;
+  const id = getGameId(game);
+  if (id && id.toLowerCase() === cleanTarget) return true;
+  if (!cleanTarget.includes("/") && id && id.includes("/") && id.split("/").pop() === cleanTarget) {
+    return true;
+  }
+  const url = getGameUrl(game);
+  if (url && url.toLowerCase() === cleanTarget) return true;
+  if (game.uuid && String(game.uuid).toLowerCase() === cleanTarget) return true;
+  return false;
+}
+
+function getGamePlayerName(player, fallback) {
+  const fb = fallback === undefined ? "" : fallback;
+  if (!player) return fb;
+  if (typeof player === "string") return player;
+  return player.username || fb;
+}
+
+function getGamePlayerRating(player) {
+  if (!player || typeof player !== "object") return null;
+  return Number.isFinite(player.rating) ? player.rating : null;
+}
+
+function getGamePerspective(game, username) {
+  const white = getGamePlayerName(game && game.white, "white");
+  const black = getGamePlayerName(game && game.black, "black");
+  const whiteRating = getGamePlayerRating(game && game.white);
+  const blackRating = getGamePlayerRating(game && game.black);
+  const loadedUsername = (username || "").trim().toLowerCase();
+  if (loadedUsername && white.toLowerCase() === loadedUsername) {
+    return {
+      white,
+      black,
+      whiteRating,
+      blackRating,
+      myColor: "w",
+      opponent: black,
+      myRating: whiteRating,
+      opponentRating: blackRating,
+      mySide: game && game.white,
+      oppSide: game && game.black,
+      myResult: (game && game.white && game.white.result) || "",
+      oppResult: (game && game.black && game.black.result) || "",
+    };
+  }
+  if (loadedUsername && black.toLowerCase() === loadedUsername) {
+    return {
+      white,
+      black,
+      whiteRating,
+      blackRating,
+      myColor: "b",
+      opponent: white,
+      myRating: blackRating,
+      opponentRating: whiteRating,
+      mySide: game && game.black,
+      oppSide: game && game.white,
+      myResult: (game && game.black && game.black.result) || "",
+      oppResult: (game && game.white && game.white.result) || "",
+    };
+  }
+  return {
+    white,
+    black,
+    whiteRating,
+    blackRating,
+    myColor: null,
+    opponent: `${white} vs ${black}`,
+    myRating: null,
+    opponentRating: null,
+    mySide: null,
+    oppSide: null,
+    myResult: "",
+    oppResult: "",
+  };
+}
+
+function getOutcomeForColor(game, myColor) {
+  if (!game || (myColor !== "w" && myColor !== "b")) return "unknown";
+  const mySide = myColor === "w" ? game.white : game.black;
+  const oppSide = myColor === "w" ? game.black : game.white;
+  const myResult = (mySide && mySide.result) || "";
+  const oppResult = (oppSide && oppSide.result) || "";
+
+  if (myResult === "win" || LOSS_RESULTS.has(oppResult)) return "win";
+  if (DRAW_RESULTS.has(myResult) || DRAW_RESULTS.has(oppResult)) return "draw";
+  if (LOSS_RESULTS.has(myResult) || oppResult === "win") return "loss";
+  return "unknown";
+}
+
+function getOutcomeClass(game, username) {
+  if (!game) return "unknown";
+  const perspective = getGamePerspective(game, username);
+  if (!perspective.myColor) return "unknown";
+  return getOutcomeForColor(game, perspective.myColor);
+}
+
+function getOutcomeEmoji(game, myColor) {
+  const outcome = getOutcomeForColor(game, myColor);
+  if (outcome === "win") return "✅";
+  if (outcome === "draw") return "🤝";
+  if (outcome === "loss") return "❌";
+  return "❔";
+}
+
+function getColorPieceEmoji(myColor) {
+  if (myColor === "w") return "♔";
+  if (myColor === "b") return "♚";
+  return "❔";
 }
 
 function isBotGame(game) {
   const players = [game && game.white, game && game.black];
-  if (players.some(player =>
+  if (players.some((player) =>
     player && typeof player === "object" && String(player.title || "").toUpperCase() === "BOT"
   )) {
     return true;
@@ -95,19 +357,17 @@ function isBotGame(game) {
 }
 
 // Build a short, human-friendly label (with emoji) describing a game's time class
-// and time control, e.g. "⚡ Blitz 5+0", "⏱️ Rapid 15+10", "📅 Daily 3d/move", "🚀 Bullet 1+0".
-// This lets users distinguish games that share a time_class (e.g. chess.com groups
-// both 10+0 and 15+10 as "rapid") but have quite different pacing.
+// and time control, e.g. "⚡ 5+0", "⏱️ 15+10", "📅 3d/move", "🚀 1+0".
 function getGameTypeLabel(game) {
   const timeClass = (game && game.time_class) || "";
   const tc = (game && game.time_control) || "";
-  const emojiMap = {
+  const emojiMap = Object.assign(Object.create(null), {
     bullet: "🚀",
     blitz: "⚡",
     rapid: "⏱️",
     daily: "📅",
-  };
-  const emoji = emojiMap[timeClass] || "♟️";
+  });
+  const emoji = Object.prototype.hasOwnProperty.call(emojiMap, timeClass) ? emojiMap[timeClass] : "♟️";
 
   if (!tc) return emoji;
 
@@ -118,47 +378,101 @@ function getGameTypeLabel(game) {
     const days = initial / 86400;
     const daysStr = Number.isInteger(days) ? days : days.toFixed(1);
     return `${emoji} ${daysStr}d/move`;
-  } else {
-    const minutes = initial / 60;
-    const minStr = Number.isInteger(minutes) ? minutes : minutes.toFixed(1);
-    return `${emoji} ${minStr}+${increment}`;
   }
+  const minutes = initial / 60;
+  const minStr = Number.isInteger(minutes) ? minutes : minutes.toFixed(1);
+  return `${emoji} ${minStr}+${increment}`;
 }
 
 // Describe how a game was won or lost for a player.
 // Examples: "Won by checkmate", "Lost on time", "Won by resignation".
 function getGameResultMethod(myResult, oppResult, outcome) {
-  const lossReasons = new Set(["checkmated", "resigned", "timeout", "lose", "abandoned"]);
-  const resultMethods = {
+  const resultMethods = Object.assign(Object.create(null), {
     checkmated: "by checkmate",
     resigned: "by resignation",
     timeout: "on time",
     abandoned: "by abandonment",
-  };
+  });
 
-  const isWin = outcome === "win" || myResult === "win" || lossReasons.has(oppResult);
-  const isLoss = outcome === "loss" || lossReasons.has(myResult) || oppResult === "win";
+  const isWin = outcome === "win" || myResult === "win" || LOSS_RESULTS.has(oppResult);
+  const isLoss = outcome === "loss" || LOSS_RESULTS.has(myResult) || oppResult === "win";
 
   if (!isWin && !isLoss) return null;
 
-  const cause = resultMethods[oppResult] || resultMethods[myResult];
+  const cause =
+    (Object.prototype.hasOwnProperty.call(resultMethods, oppResult) && resultMethods[oppResult]) ||
+    (Object.prototype.hasOwnProperty.call(resultMethods, myResult) && resultMethods[myResult]) ||
+    null;
   const verb = isWin ? "Won" : "Lost";
   return cause ? `${verb} ${cause}` : null;
 }
 
+// Strip PGN sideline variations `(...)` and `;` line comments while keeping `{...}` comments intact.
+// Inserts whitespace at outer variation boundaries so `1. e4(1. d4 d5)e5` does not glue into `e4e5`.
+function stripPgnVariationsAndLineComments(text) {
+  let out = "";
+  let inBrace = false;
+  let parenDepth = 0;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inBrace) {
+      out += ch;
+      if (ch === "}") inBrace = false;
+      continue;
+    }
+    if (ch === "{") {
+      if (parenDepth === 0) {
+        inBrace = true;
+        out += ch;
+      } else {
+        const closeIdx = text.indexOf("}", i + 1);
+        if (closeIdx === -1) break;
+        i = closeIdx;
+      }
+      continue;
+    }
+    if (ch === ";") {
+      const nlIdx = text.indexOf("\n", i + 1);
+      if (nlIdx === -1) break;
+      i = nlIdx;
+      if (parenDepth === 0) out += "\n";
+      continue;
+    }
+    if (ch === "(") {
+      if (parenDepth === 0) out += " ";
+      parenDepth++;
+      continue;
+    }
+    if (ch === ")") {
+      if (parenDepth > 0) parenDepth--;
+      if (parenDepth === 0) out += " ";
+      continue;
+    }
+    if (parenDepth === 0) {
+      out += ch;
+    }
+  }
+  return out;
+}
+
 // Parse moves and clocks from PGN into an array of {moveNumber, white: {san, clk}, black: {san, clk}}
 function parseMovesWithClocks(pgn) {
-  // Split off tag block
-  const parts = pgn.split(/\r?\n\r?\n/);
-  const movesText = parts.slice(1).join("\n").trim();
+  if (!pgn || typeof pgn !== "string") return [];
+
+  // Remove leading PGN tag pairs `[Tag "Value"]` while supporting movetext-only inputs.
+  const withoutTags = pgn.replace(/^\s*(?:\[[^\r\n]*\]\s*)*/, "").trim();
+  if (!withoutTags) return [];
+
+  const movesText = stripPgnVariationsAndLineComments(withoutTags).trim();
   if (!movesText) return [];
 
   // Tokenize:
-  // - clock annotations like "{[%clk 0:05:00]}"
-  // - other comments "{...}"
-  // - move number tokens "1." or "1..."
-  // - SAN / result tokens (anything else not whitespace or braces)
-  const tokenRe = /\{\[%clk\s*([0-9:.]+)\]\}|\{[^}]*\}|\d+\.+|(?:[^\s\{\}]+)/g;
+  // - brace comments "{...}" (including clock annotations like "{[%clk 0:05:00]}" or multi-tag comments)
+  // - move number tokens "1." or "1..." (even when attached to SAN like "1.e4")
+  // - Numeric Annotation Glyphs "$1", "$14" (even when attached to SAN like "e4$1")
+  // - SAN / result tokens
+  const tokenRe = /\{[^}]*\}|\d+\.+|\$\d+|(?:[^\s{}$]+)/g;
   const tokens = movesText.match(tokenRe) || [];
 
   const moves = [];
@@ -170,52 +484,45 @@ function parseMovesWithClocks(pgn) {
     // move number like "1." (white) or "1..." (black's turn)
     if (/^\d+\.+$/.test(token)) {
       moveNumFromToken = parseInt(token, 10);
-      // "1..." means black to move next; "1." means white to move next
       expectColor = token.indexOf("...") > -1 ? "b" : "w";
       continue;
     }
 
-    // clock annotation like "{[%clk 0:05:00]}"
-    const clkMatch = token.match(/^\{\[%clk\s*([0-9:.]+)\]\}$/);
-    if (clkMatch) {
-      const clkStr = clkMatch[1];
-      const clkSec = parseClockToSeconds(clkStr);
-      // Attach to the last half-move. If expectColor==='b', last pushed SAN was white; attach to that white.
-      // If expectColor==='w', the last pushed SAN was black; attach to that black.
-      if (expectColor === "b") {
+    // comment block "{...}" — extract [%clk ...] from anywhere inside the comment
+    if (token.startsWith("{") && token.endsWith("}")) {
+      const clkMatch = token.match(/\[%clk\s+([0-9:.]+)\]/i) || token.match(/\[%clk\s*([0-9:.]+)\]/i);
+      if (clkMatch) {
+        const clkSec = parseClockToSeconds(clkMatch[1]);
         const last = moves[moves.length - 1];
-        if (last && last.white) last.white.clk = clkSec;
-      } else {
-        const last = moves[moves.length - 1];
-        if (last && last.black) last.black.clk = clkSec;
+        if (expectColor === "b") {
+          if (last && last.white) last.white.clk = clkSec;
+        } else {
+          if (last && last.black) last.black.clk = clkSec;
+        }
       }
       continue;
     }
 
-    // other comments "{...}" - ignore
-    if (/^\{.*\}$/.test(token)) continue;
+    // Numeric Annotation Glyphs ($1, $2, ...) or standalone move assessments (!, ?, ?!, !?) -> ignore
+    if (/^\$\d+$/.test(token) || /^[!?]+$/.test(token)) continue;
 
     // game result token -> stop
     if (/^(1-0|0-1|1\/2-1\/2|\*)$/.test(token)) break;
 
-    // Otherwise it's a SAN token (move)
     if (expectColor === "w") {
       const mnum = moveNumFromToken || moves.length + 1;
       currentMove = { moveNumber: mnum, white: { san: token, clk: null }, black: null };
       moves.push(currentMove);
       expectColor = "b";
     } else {
-      // black move for current move
       if (!currentMove) {
         const mnum = moveNumFromToken || moves.length + 1;
         currentMove = { moveNumber: mnum, white: { san: null, clk: null }, black: null };
         moves.push(currentMove);
       }
       currentMove.black = { san: token, clk: null };
-      // done with this move
       expectColor = "w";
       currentMove = null;
-      // once we've consumed a black move, clear moveNumFromToken so future move numbers are inferred
       moveNumFromToken = null;
     }
   }
@@ -225,70 +532,92 @@ function parseMovesWithClocks(pgn) {
 
 // Compute per-move durations (in seconds) from parsed move list, an initialTime (seconds)
 // and an increment (seconds) added back to the clock after each move, if available.
-//
-// A player's clock after a move equals: clockBefore - duration + increment.
-// So: duration = clockBefore + increment - clockAfter.
-// Any residual negative value (e.g. due to lag compensation or rounding in the
-// source data) is clamped to 0 so displayed durations are always non-negative.
-//
-// Chess.com daily/correspondence PGNs are different: multiple moves in the
-// regression sample covered by utils.test.js line up with the Chess.com UI when
-// %clk is treated as tenths of the displayed move duration (for example,
-// 0:05:22.7 -> 53:47 and 1:01:57.5 -> 10:19:35). This is an empirical
-// chess.com-specific heuristic, not a documented PGN standard. For those games,
-// use duration = %clk * 10 rather than treating %clk as remaining time on a
-// countdown clock.
-//
-// Returns flattened array of moves in order (index starting 0) with {index, ply, color, san, clkAfter, duration}
+// If a move lacks a clock annotation, that side's previous clock becomes unknown (null) so the
+// next annotated move does not falsely attribute multi-move elapsed time to a single ply.
+// Returns flattened array of moves in order (index starting 0) with {index, ply, moveNumber, color, san, clkAfter, duration}
 function computeDurations(parsedMoves, initialTime, increment, opts) {
   const inc = increment || 0;
   const options = opts || {};
   const useDailyDurationEncoding = Boolean(options.isDaily);
   const result = [];
-  // Keep previous clock by color
-  let prevClock = {
+  const prevClock = {
     w: initialTime == null ? null : initialTime,
     b: initialTime == null ? null : initialTime,
   };
   let plyIndex = 0;
+
+  function recordHalfMove(halfMove, color, moveNumber) {
+    if (!halfMove || !halfMove.san) return;
+    const after = halfMove.clk;
+    let dur = null;
+    if (after != null && useDailyDurationEncoding) {
+      dur = after * 10;
+    } else if (after != null && prevClock[color] != null) {
+      dur = prevClock[color] + inc - after;
+      if (dur < 0) dur = 0;
+    }
+    prevClock[color] = after != null ? after : null;
+    result.push({
+      index: plyIndex,
+      ply: plyIndex + 1,
+      moveNumber,
+      color,
+      san: halfMove.san,
+      clkAfter: after,
+      duration: dur,
+    });
+    plyIndex++;
+  }
+
   for (const mv of parsedMoves) {
-    // White
-    const w = mv.white;
-    if (w && w.san) {
-      const after = w.clk;
-      let dur = null;
-      if (after != null && useDailyDurationEncoding) {
-        dur = after * 10;
-      } else if (after != null && prevClock.w != null) {
-        dur = prevClock.w + inc - after;
-        if (dur < 0) dur = 0;
-      }
-      // update prevClock.w to after if present
-      if (after != null) prevClock.w = after;
-      result.push({ index: plyIndex, ply: plyIndex + 1, color: "w", san: w.san, clkAfter: after, duration: dur });
-      plyIndex++;
-    }
-    // Black
-    const b = mv.black;
-    if (b && b.san) {
-      const after = b.clk;
-      let dur = null;
-      if (after != null && useDailyDurationEncoding) {
-        dur = after * 10;
-      } else if (after != null && prevClock.b != null) {
-        dur = prevClock.b + inc - after;
-        if (dur < 0) dur = 0;
-      }
-      if (after != null) prevClock.b = after;
-      result.push({ index: plyIndex, ply: plyIndex + 1, color: "b", san: b.san, clkAfter: after, duration: dur });
-      plyIndex++;
-    }
+    const moveNumber = mv.moveNumber || Math.floor(plyIndex / 2) + 1;
+    recordHalfMove(mv.white, "w", moveNumber);
+    recordHalfMove(mv.black, "b", moveNumber);
   }
   return result;
 }
 
+// Compute summary timing statistics per side ("w" and "b") for a game's flatMoves.
+function computeGameTimeStats(flatMoves, opts) {
+  const options = opts || {};
+  const troubleThreshold = Number.isFinite(options.troubleThresholdSec)
+    ? options.troubleThresholdSec
+    : 30;
+  const isDaily = Boolean(options.isDaily);
+
+  function statsForColor(color) {
+    const sideMoves = (flatMoves || []).filter((m) => m.color === color);
+    const timedMoves = sideMoves.filter((m) => Number.isFinite(m.duration));
+    const totalTime = timedMoves.reduce((sum, m) => sum + Math.max(0, m.duration), 0);
+    const avgTime = timedMoves.length > 0 ? totalTime / timedMoves.length : null;
+    let longestMove = null;
+    for (const m of timedMoves) {
+      if (!longestMove || m.duration > longestMove.duration) {
+        longestMove = m;
+      }
+    }
+    const timeTroubleMoves = isDaily
+      ? 0
+      : sideMoves.filter((m) => Number.isFinite(m.clkAfter) && m.clkAfter <= troubleThreshold).length;
+    return {
+      moveCount: sideMoves.length,
+      timedMoveCount: timedMoves.length,
+      isIncomplete: sideMoves.length > 0 && timedMoves.length < sideMoves.length,
+      isEstimated: isDaily,
+      totalTime: timedMoves.length > 0 ? totalTime : null,
+      avgTime,
+      longestMove,
+      timeTroubleMoves,
+    };
+  }
+
+  return {
+    w: statsForColor("w"),
+    b: statsForColor("b"),
+  };
+}
+
 // Map a move duration to a percentage width for the timeline bar.
-// Width is normalized against the maximum duration in the current move list.
 function durationToBarPercent(duration, maxDuration, opts) {
   const options = opts || {};
   const minPercent = Number.isFinite(options.minPercent) ? options.minPercent : 2;
@@ -328,7 +657,6 @@ function hasArchiveForMonth(archiveUrls, year, month) {
 }
 
 // Ensure that the current month's archive URL is present in the archive list.
-// If the archive list is missing the current month, append it to the end (archive lists are oldest->newest).
 function ensureCurrentMonthArchive(archiveUrls, username, date) {
   const list = Array.isArray(archiveUrls) ? archiveUrls.slice() : [];
   const d = date instanceof Date ? date : (date ? new Date(date) : new Date());
@@ -357,31 +685,162 @@ function ensureCurrentMonthArchive(archiveUrls, username, date) {
   return list;
 }
 
+// Check whether an archive URL is strictly prior to the current UTC month (plus a 24h rollover grace window)
+// and has a valid calendar month 01..12.
+function isImmutablePastArchiveUrl(url, nowDate) {
+  if (typeof url !== "string") return false;
+  const m = url.trim().match(/\/games\/(\d{4})\/(\d{2})\/?$/i);
+  if (!m) return false;
+  const archiveYear = parseInt(m[1], 10);
+  const archiveMonth = parseInt(m[2], 10);
+  if (archiveMonth < 1 || archiveMonth > 12) return false;
+  const d = nowDate instanceof Date ? nowDate : new Date();
+  if (isNaN(d.getTime())) return false;
+  const archiveEndUtcMs = Date.UTC(archiveYear, archiveMonth, 1, 0, 0, 0);
+  const GRACE_MS = 24 * 60 * 60 * 1000;
+  return d.getTime() >= archiveEndUtcMs + GRACE_MS;
+}
+
+function getSafeSessionStorage() {
+  try {
+    return typeof sessionStorage !== "undefined" ? sessionStorage : null;
+  } catch (_e) {
+    return null;
+  }
+}
+
+function isValidArchivePayload(data) {
+  return Boolean(data && typeof data === "object" && Array.isArray(data.games));
+}
+
+function cloneArchivePayload(data) {
+  return { ...data, games: data.games.slice() };
+}
+
+// Wrap fetch with per-instance LRU memory + sessionStorage caching for immutable past monthly archives.
+function createCachedArchiveFetch(baseFetch, opts) {
+  const options = opts || {};
+  const fetchFn = typeof baseFetch === "function" ? baseFetch : (u) => fetch(u);
+  const storage = options.storage !== undefined ? options.storage : getSafeSessionStorage();
+  const nowFn = typeof options.now === "function" ? options.now : () => new Date();
+  const maxEntries = Number.isFinite(options.maxEntries) && options.maxEntries > 0 ? options.maxEntries : 12;
+  const cachePrefix = "chess_time_archive:v1:";
+  const memoryCache = new Map();
+
+  function rememberInMemory(key, data) {
+    if (memoryCache.has(key)) memoryCache.delete(key);
+    memoryCache.set(key, data);
+    while (memoryCache.size > maxEntries) {
+      const oldestKey = memoryCache.keys().next().value;
+      memoryCache.delete(oldestKey);
+    }
+  }
+
+  function writeStorageWithEviction(key, serialized) {
+    if (!storage) return;
+    try {
+      storage.setItem(cachePrefix + key, serialized);
+    } catch (_err) {
+      // Evict older archive entries on QuotaExceededError and retry once.
+      try {
+        const archiveKeys = [];
+        for (let i = 0; i < (storage.length || 0); i++) {
+          const k = typeof storage.key === "function" ? storage.key(i) : null;
+          if (k && k.startsWith(cachePrefix)) archiveKeys.push(k);
+        }
+        for (const k of archiveKeys) {
+          storage.removeItem(k);
+        }
+        storage.setItem(cachePrefix + key, serialized);
+      } catch (_retryErr) {
+        // Storage unavailable or payload larger than quota; rely on memoryCache only.
+      }
+    }
+  }
+
+  return async function cachedArchiveFetch(url) {
+    const immutable = isImmutablePastArchiveUrl(url, nowFn());
+    if (immutable) {
+      if (memoryCache.has(url)) {
+        const cachedData = memoryCache.get(url);
+        rememberInMemory(url, cachedData);
+        return { ok: true, status: 200, json: async () => cloneArchivePayload(cachedData) };
+      }
+      if (storage) {
+        try {
+          const raw = storage.getItem(cachePrefix + url);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (isValidArchivePayload(parsed)) {
+              rememberInMemory(url, parsed);
+              return { ok: true, status: 200, json: async () => cloneArchivePayload(parsed) };
+            }
+          }
+        } catch (_e) {
+          // Ignore storage read/parse errors and fall back to network
+        }
+      }
+    }
+
+    const res = await fetchFn(url);
+    if (immutable && res && res.ok && typeof res.json === "function") {
+      const data = await res.json();
+      if (isValidArchivePayload(data)) {
+        rememberInMemory(url, data);
+        writeStorageWithEviction(url, JSON.stringify(data));
+        return { ok: true, status: res.status || 200, json: async () => cloneArchivePayload(data) };
+      }
+      return { ok: true, status: res.status || 200, json: async () => data };
+    }
+    return res;
+  };
+}
+
+function formatChessApiError(status, username, resource) {
+  if (status === 404 && username) {
+    return `User "${username}" was not found on Chess.com.`;
+  }
+  if (status === 429) {
+    return "Chess.com API rate limit reached (429). Please wait a moment and try again.";
+  }
+  return `Could not fetch ${resource || "archives"}: ${status}`;
+}
+
 // Load recent monthly archives newest-first and return enough games for the UI.
 // `archiveUrls` is expected oldest->newest (chess.com archives API order).
-// Stops once minGames is reached (and at least minArchives have been fetched)
-// or maxArchives have been fetched.
-// Gracefully handles empty responses and fetch/network errors (e.g. for new months with no games played yet); `archivesLoaded` counts attempted archives.
+// When `opts.hasSyntheticCurrentMonth` is true and the newest (synthetic) archive returns an actual
+// HTTP 404, that missing archive is excluded from `archivesLoaded` and `droppedLatestArchive` is true.
+// Stops immediately on HTTP 429 rate-limit responses and surfaces `rateLimited` / `failedArchives`.
 async function loadRecentGamesFromArchives(fetchImpl, archiveUrls, opts) {
   const options = opts || {};
   const minGames = Number.isFinite(options.minGames) ? options.minGames : 6;
   const minArchives = Number.isFinite(options.minArchives) ? options.minArchives : 0;
   const maxArchives = Number.isFinite(options.maxArchives) ? options.maxArchives : 4;
+  const hasSyntheticCurrentMonth = Boolean(options.hasSyntheticCurrentMonth);
   const onArchiveLoadStart = typeof options.onArchiveLoadStart === "function"
     ? options.onArchiveLoadStart
     : null;
-  const fetchFn = typeof fetchImpl === "function" ? fetchImpl : fetch;
+  const fetchFn = typeof fetchImpl === "function" ? fetchImpl : (u) => fetch(u);
 
-  const recentArchives = (archiveUrls || []).slice(-maxArchives).reverse();
+  const sliceLimit = hasSyntheticCurrentMonth ? maxArchives + 1 : maxArchives;
+  const recentArchives = (archiveUrls || []).slice(-sliceLimit).reverse();
   const games = [];
+  const failedArchives = [];
   let archivesLoaded = 0;
+  let droppedLatestArchive = false;
+  let rateLimited = false;
 
   for (const [archiveIndex, archiveUrl] of recentArchives.entries()) {
-    if (onArchiveLoadStart) onArchiveLoadStart(archiveIndex);
+    if (archivesLoaded >= maxArchives) break;
+    if (onArchiveLoadStart) onArchiveLoadStart(archivesLoaded);
     let monthGames = [];
+    let status = 0;
+    let ok = false;
     try {
       const archiveRes = await fetchFn(archiveUrl);
-      if (archiveRes && archiveRes.ok) {
+      ok = Boolean(archiveRes && archiveRes.ok);
+      status = archiveRes && typeof archiveRes.status === "number" ? archiveRes.status : 0;
+      if (ok) {
         const monthData = await archiveRes.json();
         monthGames = monthData && Array.isArray(monthData.games) ? monthData.games : [];
       }
@@ -391,12 +850,144 @@ async function loadRecentGamesFromArchives(fetchImpl, archiveUrls, opts) {
       }
       monthGames = [];
     }
+
+    if (archiveIndex === 0 && hasSyntheticCurrentMonth && !ok && status === 404) {
+      droppedLatestArchive = true;
+      continue;
+    }
+
+    if (!ok && status === 429) {
+      rateLimited = true;
+      failedArchives.push({ url: archiveUrl, status: 429 });
+      break;
+    }
+
+    if (!ok) {
+      failedArchives.push({ url: archiveUrl, status });
+    }
+
     games.push(...monthGames);
     archivesLoaded++;
     if (games.length >= minGames && archivesLoaded >= minArchives) break;
   }
 
-  return { games, archivesLoaded };
+  return { games, archivesLoaded, droppedLatestArchive, failedArchives, rateLimited };
+}
+
+// URL & cross-page navigation helpers
+function getUsernameFromUrl(searchStr) {
+  const rawSearch = searchStr !== undefined
+    ? searchStr
+    : (typeof window !== "undefined" && window.location ? window.location.search : "");
+  const params = new URLSearchParams(rawSearch);
+  return (params.get("user") || params.get("username") || "").trim();
+}
+
+function getGameIdFromUrl(searchStr) {
+  const rawSearch = searchStr !== undefined
+    ? searchStr
+    : (typeof window !== "undefined" && window.location ? window.location.search : "");
+  const params = new URLSearchParams(rawSearch);
+  return (params.get("game") || "").trim();
+}
+
+function syncNavLinks(username) {
+  if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return;
+  const clean = (username || "").trim();
+  const links = document.querySelectorAll("a[data-nav-page]");
+  links.forEach((link) => {
+    const basePage = link.getAttribute("data-nav-page");
+    if (!basePage) return;
+    if (clean) {
+      const params = new URLSearchParams();
+      params.set("user", clean);
+      link.setAttribute("href", `${basePage}?${params.toString()}`);
+    } else {
+      link.setAttribute("href", basePage);
+    }
+  });
+}
+
+function updateUrlParams(updates) {
+  if (typeof window === "undefined" || !window.location || !window.history || typeof window.history.replaceState !== "function") {
+    return;
+  }
+  const params = new URLSearchParams(window.location.search);
+  params.delete("username");
+  for (const [key, val] of Object.entries(updates || {})) {
+    if (val == null || val === "") {
+      params.delete(key);
+    } else {
+      params.set(key, String(val));
+    }
+  }
+  const qs = params.toString();
+  const pathname = window.location.pathname || "";
+  const hash = window.location.hash || "";
+  const newUrl = qs ? `${pathname}?${qs}${hash}` : `${pathname}${hash}`;
+  window.history.replaceState(null, "", newUrl);
+  if (updates && Object.prototype.hasOwnProperty.call(updates, "user")) {
+    syncNavLinks(updates.user);
+  }
+}
+
+function updateUsernameInUrl(username) {
+  updateUrlParams({ user: (username || "").trim() });
+}
+
+// Build a deep-link URL to index.html for a specific game, or return null when the game has no ID.
+function buildGameReviewUrl(game, username) {
+  const gameId = getGameId(game);
+  if (!gameId) return null;
+  const params = new URLSearchParams();
+  const cleanUser = (username || "").trim();
+  if (cleanUser) params.set("user", cleanUser);
+  params.set("game", gameId);
+  return `index.html?${params.toString()}`;
+}
+
+function setStatusMessage(statusEl, message, isError) {
+  if (!statusEl) return;
+  statusEl.textContent = message || "";
+  if (statusEl.classList && typeof statusEl.classList.toggle === "function") {
+    statusEl.classList.toggle("error", Boolean(isError));
+  }
+}
+
+// Position a fixed tooltip near (clientX, clientY) while strictly clamping within viewport bounds.
+function positionTooltip(tooltipEl, clientX, clientY, offsetX, offsetY) {
+  if (!tooltipEl) return;
+  const ox = Number.isFinite(offsetX) ? offsetX : 12;
+  const oy = Number.isFinite(offsetY) ? offsetY : 12;
+  tooltipEl.style.display = "block";
+
+  let left = clientX + ox;
+  let top = clientY + oy;
+
+  if (
+    typeof window !== "undefined" &&
+    Number.isFinite(window.innerWidth) &&
+    Number.isFinite(window.innerHeight) &&
+    typeof tooltipEl.getBoundingClientRect === "function"
+  ) {
+    const rect = tooltipEl.getBoundingClientRect();
+    const w = rect && Number.isFinite(rect.width) ? rect.width : 0;
+    const h = rect && Number.isFinite(rect.height) ? rect.height : 0;
+    const margin = 8;
+    if (w > 0 && left + w + margin > window.innerWidth) {
+      left = clientX - w - ox;
+    }
+    if (h > 0 && top + h + margin > window.innerHeight) {
+      top = clientY - h - oy;
+    }
+    const maxLeft = w > 0 ? Math.max(margin, window.innerWidth - w - margin) : Math.max(margin, window.innerWidth - margin);
+    const maxTop = h > 0 ? Math.max(margin, window.innerHeight - h - margin) : Math.max(margin, window.innerHeight - margin);
+    left = Math.min(maxLeft, Math.max(margin, left));
+    top = Math.min(maxTop, Math.max(margin, top));
+  }
+
+  tooltipEl.style.left = left + "px";
+  tooltipEl.style.top = top + "px";
 }
 
 // Piece point values used for material delta computation.
@@ -408,80 +999,57 @@ const PIECE_ORDER = ["p", "n", "b", "r", "q"];
 // Starting counts per side in a standard game.
 const PIECE_START = { p: 8, n: 2, b: 2, r: 2, q: 1 };
 
-// Compute which pieces have been captured for each color from a board snapshot.
-//
-// Accepts either a chess.js instance (with a .board() method) or a plain 8x8
-// array (same format as chess.js .board() returns) so that unit tests can pass
-// board states directly without needing a full chess.js instance.
-//
-// Returns { capturedByWhite, capturedByBlack, delta }
-//   capturedByWhite  – pieces white has taken  (black pieces off the board)
-//   capturedByBlack  – pieces black has taken  (white pieces off the board)
-//   delta            – material advantage: >0 white is ahead, <0 black is ahead
-//
-// Pawn promotion is handled correctly: a promoted piece that is still on the
-// board is counted as a "visible promotion" and subtracted from missing pawns,
-// so the pawn does not appear as captured by the opponent.
-//
-// Edge case: if a pawn promotes to type T and then the resulting piece is
-// captured, the board count for type T equals start[T], so the promotion and
-// the subsequent capture are both invisible from the board snapshot alone.
-// chess.com and Lichess exhibit the same limitation without move history, so
-// we match their display behaviour (the missing pawn is shown as captured).
-//
-// Algorithm:
-//   visiblePromotions = sum(max(0, onBoard[color][t] - start[t])  for t in {n,b,r,q})
-//   captured[p]       = max(0, (start[p] - onBoard[color][p]) - visiblePromotions)
-//   captured[t≠p]     = max(0, start[t] - onBoard[color][t])
-function getCapturedPieces(chessInstanceOrBoard) {
+function countBoardPieces(chessInstanceOrBoard) {
   const board = typeof chessInstanceOrBoard.board === "function"
     ? chessInstanceOrBoard.board()
     : chessInstanceOrBoard;
-
-  const onBoard = {
-    w: { p: 0, n: 0, b: 0, r: 0, q: 0 },
-    b: { p: 0, n: 0, b: 0, r: 0, q: 0 },
+  const counts = {
+    w: Object.assign(Object.create(null), { p: 0, n: 0, b: 0, r: 0, q: 0 }),
+    b: Object.assign(Object.create(null), { p: 0, n: 0, b: 0, r: 0, q: 0 }),
   };
   for (const row of board) {
     for (const sq of row) {
-      if (sq && sq.type !== "k" && onBoard[sq.color][sq.type] != null) {
-        onBoard[sq.color][sq.type]++;
+      if (
+        sq &&
+        sq.type !== "k" &&
+        Object.prototype.hasOwnProperty.call(counts, sq.color) &&
+        Object.prototype.hasOwnProperty.call(counts[sq.color], sq.type)
+      ) {
+        counts[sq.color][sq.type]++;
       }
     }
   }
+  return counts;
+}
+
+// Compute which pieces have been captured for each color from a board snapshot.
+// Optionally accepts `initialBoardOrInstance` for custom starting FEN positions.
+function getCapturedPieces(chessInstanceOrBoard, initialBoardOrInstance) {
+  const onBoard = countBoardPieces(chessInstanceOrBoard);
+  const startByColor = initialBoardOrInstance
+    ? countBoardPieces(initialBoardOrInstance)
+    : { w: PIECE_START, b: PIECE_START };
 
   function capturedForColor(color) {
-    // Count pieces beyond the starting count — these are pawns that promoted
-    // and are still on the board ("visible" promotions).
+    const startCounts = startByColor[color];
     let visiblePromotions = 0;
     for (const pt of ["n", "b", "r", "q"]) {
-      visiblePromotions += Math.max(0, onBoard[color][pt] - PIECE_START[pt]);
+      visiblePromotions += Math.max(0, onBoard[color][pt] - startCounts[pt]);
     }
 
-    const pawnsGone = PIECE_START["p"] - onBoard[color]["p"];
+    const pawnsGone = startCounts["p"] - onBoard[color]["p"];
 
     const captured = {};
-    // Pawns: some missing pawns promoted instead of being captured.
-    // Only the ones not accounted for by visible promotions count as captured.
     captured["p"] = Math.max(0, pawnsGone - visiblePromotions);
-    // Non-pawn pieces: use apparent deficit (start - on board). This handles
-    // the common case correctly. The one unresolvable edge case — pawn promotes
-    // to type T and then that piece is captured — is a known limitation shared
-    // with chess.com and Lichess when operating from a board snapshot only.
     for (const pt of ["n", "b", "r", "q"]) {
-      captured[pt] = Math.max(0, PIECE_START[pt] - onBoard[color][pt]);
+      captured[pt] = Math.max(0, startCounts[pt] - onBoard[color][pt]);
     }
     return captured;
   }
 
-  // capturedByWhite = black pieces that white has taken (count what's missing from black's set)
   const capturedByWhite = capturedForColor("b");
-  // capturedByBlack = white pieces that black has taken (count what's missing from white's set)
   const capturedByBlack = capturedForColor("w");
 
-  // Delta is the material advantage based on what is actually on the board.
-  // Using on-board material (rather than captured-piece difference) means that
-  // a promoted queen is counted at full value for its owner.
   let delta = 0;
   for (const pt of PIECE_ORDER) {
     delta += (onBoard.w[pt] - onBoard.b[pt]) * PIECE_VALUES[pt];
@@ -493,21 +1061,50 @@ function getCapturedPieces(chessInstanceOrBoard) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     el,
+    DRAW_RESULTS,
+    LOSS_RESULTS,
     fmtSeconds,
     parseClockToSeconds,
     parseTimeControl,
     getPgnTag,
+    parsePgnTimestamp,
+    getGameStartTime,
+    getGameEndTime,
+    sanitizeChessComUrl,
+    getGameUrl,
+    getGameId,
+    matchesGameId,
+    getGamePlayerName,
+    getGamePlayerRating,
+    getGamePerspective,
+    getOutcomeForColor,
+    getOutcomeClass,
+    getOutcomeEmoji,
+    getColorPieceEmoji,
     isBotGame,
     getGameTypeLabel,
     getGameResultMethod,
     parseMovesWithClocks,
     computeDurations,
+    computeGameTimeStats,
     durationToBarPercent,
     loadRecentGamesFromArchives,
     getCurrentMonthArchiveUrl,
     ensureCurrentMonthArchive,
+    isImmutablePastArchiveUrl,
+    createCachedArchiveFetch,
+    formatChessApiError,
+    getUsernameFromUrl,
+    getGameIdFromUrl,
+    syncNavLinks,
+    updateUrlParams,
+    updateUsernameInUrl,
+    buildGameReviewUrl,
+    setStatusMessage,
+    positionTooltip,
     getCapturedPieces,
     PIECE_ORDER,
     PIECE_VALUES,
+    PIECE_START,
   };
 }

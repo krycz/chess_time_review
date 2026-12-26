@@ -1,23 +1,26 @@
-// Main application logic
+// Main application logic for Move-Time Visualizer (index.html)
 
-// Globals for current game
-let currentGame = null; // full game JSON from archives
-let flatMoves = []; // computed moves with durations
-let moveSanList = []; // SAN list for chess.js moves
+let currentGame = null;
+let flatMoves = [];
+let precomputedGame = null; // { initialFen, boards, plies, desyncedAt }
 let initialTimeSeconds = null;
-let currentGameList = [];
+let allLoadedGames = [];
+let filteredGameList = [];
 let selectedMoveIndex = -1;
-let userColor = "w"; // "w" or "b": color the user played in the current game
-const DRAW_RESULTS = new Set(["agreed", "repetition", "stalemate", "insufficient", "50move", "timevsinsufficient"]);
-const LOSS_RESULTS = new Set(["checkmated", "resigned", "timeout", "lose", "abandoned"]);
+let userColor = "w";
+let displayOrientation = "w";
+
+let sessionArchives = null; // oldest -> newest
+let sessionArchivesLoaded = 0;
+let sessionUsername = "";
+let sessionGeneration = 0;
+let pendingDeepLinkGameId = "";
+
 const MIN_GAMES_TO_LOAD = 6;
 const MAX_ARCHIVES_TO_LOAD = 4; // current month + up to 3 previous months
+const MAX_DEEP_LINK_EXTRA_ARCHIVES = 8; // search up to 12 total archives on initial deep-link load
 
-function getGamePlayerName(player, fallback) {
-  if (!player) return fallback;
-  if (typeof player === "string") return player;
-  return player.username || fallback;
-}
+const archiveFetch = createCachedArchiveFetch((u) => fetch(u));
 
 function formatGameSelectDate(endTime) {
   if (!endTime) return "";
@@ -29,61 +32,152 @@ function formatGameSelectDate(endTime) {
   return `${month}/${day} ${hours}:${minutes}`;
 }
 
-function getGamePerspective(game, username) {
-  const white = getGamePlayerName(game && game.white, "white");
-  const black = getGamePlayerName(game && game.black, "black");
-  const loadedUsername = (username || "").trim().toLowerCase();
-  if (loadedUsername && white.toLowerCase() === loadedUsername) {
-    return { white, black, myColor: "w", opponent: black };
+function isShowAfterMoveEnabled() {
+  const cb = typeof document !== "undefined" ? el("showAfterMoveCheckbox") : null;
+  return cb ? Boolean(cb.checked) : true;
+}
+
+function getMaxStepIndex() {
+  if (flatMoves.length === 0) return -1;
+  // In "after move" mode, index `flatMoves.length - 1` already shows the final position.
+  // In "before move" mode, allow one extra index (`flatMoves.length`) so users can reach the final checkmate/end position.
+  return isShowAfterMoveEnabled() ? flatMoves.length - 1 : flatMoves.length;
+}
+
+function getMinStepIndex() {
+  if (flatMoves.length === 0) return -1;
+  // In "after move" mode, index -1 represents the starting board before move 1.
+  // In "before move" mode, index 0 already shows the starting board before move 1.
+  return isShowAfterMoveEnabled() ? -1 : 0;
+}
+
+// Precompute N+1 board snapshots and move coordinates once per selected game so stepping moves is O(1).
+// When a move lacks %clk, that side's clock is marked null (unknown) rather than reusing stale time.
+// Stops advancing moves if FEN loading fails or a variant/illegal move cannot be applied.
+function precomputeGamePositions(ChessCtor, pgn, moves, initTimeSec) {
+  if (typeof ChessCtor !== "function") return null;
+  const chess = new ChessCtor();
+  const fen = getPgnTag(pgn || "", "FEN");
+  if (fen && !chess.load(fen)) {
+    return null;
   }
-  if (loadedUsername && black.toLowerCase() === loadedUsername) {
-    return { white, black, myColor: "b", opponent: white };
+
+  const initialFen = chess.fen();
+  const boards = [chess.board()];
+  const plies = [];
+
+  let clockW = initTimeSec == null ? null : initTimeSec;
+  let clockB = initTimeSec == null ? null : initTimeSec;
+  let desyncedAt = -1;
+
+  for (let i = 0; i < moves.length; i++) {
+    const mv = moves[i];
+    const fenBefore = chess.fen();
+    const clockBefore = { w: clockW, b: clockB };
+
+    let moveObj = null;
+    if (desyncedAt === -1 && mv && mv.san) {
+      moveObj = chess.move(mv.san, { sloppy: true });
+      if (!moveObj) {
+        const clean = mv.san.replace(/[+#?!]+/g, "");
+        moveObj = chess.move(clean, { sloppy: true });
+      }
+      if (!moveObj) {
+        desyncedAt = i;
+      }
+    }
+
+    if (mv) {
+      if (mv.color === "w") {
+        clockW = mv.clkAfter != null ? mv.clkAfter : null;
+      } else if (mv.color === "b") {
+        clockB = mv.clkAfter != null ? mv.clkAfter : null;
+      }
+    }
+
+    const fenAfter = chess.fen();
+    const boardAfter = moveObj ? chess.board() : boards[boards.length - 1];
+    boards.push(boardAfter);
+    const clockAfter = { w: clockW, b: clockB };
+
+    plies.push({
+      fenBefore,
+      fenAfter,
+      boardBefore: boards[i],
+      boardAfter: boards[i + 1],
+      from: moveObj ? moveObj.from : null,
+      to: moveObj ? moveObj.to : null,
+      clockBefore,
+      clockAfter,
+    });
   }
-  return { white, black, myColor: null, opponent: `${white} vs ${black}` };
+
+  return { initialFen, initialBoard: boards[0], boards, plies, desyncedAt };
 }
 
-function getOutcomeEmoji(game, myColor) {
-  if (!game || !myColor) return "❔";
-  const mySide = myColor === "w" ? game.white : game.black;
-  const oppSide = myColor === "w" ? game.black : game.white;
-  const myResult = mySide && mySide.result ? mySide.result : "";
-  const oppResult = oppSide && oppSide.result ? oppSide.result : "";
-
-  if (myResult === "win" || LOSS_RESULTS.has(oppResult)) return "✅";
-  if (DRAW_RESULTS.has(myResult) || DRAW_RESULTS.has(oppResult)) return "🤝";
-  if (LOSS_RESULTS.has(myResult) || oppResult === "win") return "❌";
-  return "❔";
+function buildPlayerInfoForClocks(clocks) {
+  const perspective = getGamePerspective(currentGame, sessionUsername || (el("username") && el("username").value));
+  const isDaily = Boolean(currentGame && currentGame.time_class === "daily");
+  const isBullet = Boolean(currentGame && currentGame.time_class === "bullet");
+  const lowThreshold = isBullet ? 10 : 30;
+  const hasAnyClock = flatMoves.some((m) => m.clkAfter != null);
+  return {
+    w: {
+      name: perspective.white,
+      rating: perspective.whiteRating,
+      clockSec: clocks ? clocks.w : null,
+      hideClock: isDaily,
+      showUnknownClock: !isDaily && hasAnyClock,
+      lowClockThreshold: lowThreshold,
+    },
+    b: {
+      name: perspective.black,
+      rating: perspective.blackRating,
+      clockSec: clocks ? clocks.b : null,
+      hideClock: isDaily,
+      showUnknownClock: !isDaily && hasAnyClock,
+      lowClockThreshold: lowThreshold,
+    },
+  };
 }
 
-function getColorPieceEmoji(myColor) {
-  if (myColor === "w") return "♔";
-  if (myColor === "b") return "♚";
-  return "❔";
-}
-
-// Render moves list and durations
-function renderMovesList(flatMoves) {
+// Render moves list once per game using roving tabindex (active row 0, others -1) so
+// keyboard users don't have to Tab through 100+ rows to reach board controls.
+function renderMovesList(moves) {
   const container = el("movesList");
+  if (!container) return;
   container.innerHTML = "";
-  if (!flatMoves || flatMoves.length === 0) {
+  if (!moves || moves.length === 0) {
+    container.removeAttribute("role");
     container.textContent = "No move data found.";
     return;
   }
-  // find max duration for bar scaling
-  const maxDur = flatMoves.reduce((m, x) => (x.duration != null && x.duration > m) ? x.duration : m, 0);
-  flatMoves.forEach((mv, idx) => {
+  container.setAttribute("role", "listbox");
+  container.setAttribute("aria-label", "Moves and durations");
+
+  const maxDur = moves.reduce((m, x) => (x.duration != null && x.duration > m) ? x.duration : m, 0);
+  const frag = document.createDocumentFragment();
+  const focusIdx = selectedMoveIndex >= 0 && selectedMoveIndex < moves.length ? selectedMoveIndex : 0;
+
+  moves.forEach((mv, idx) => {
     const row = document.createElement("div");
     row.className = "move-row";
     const isUserMove = mv.color === userColor;
     row.classList.add(isUserMove ? "move-row-user" : "move-row-opponent");
-    if (idx === selectedMoveIndex) row.classList.add("active");
+    const isSelected = idx === selectedMoveIndex;
+    if (isSelected) row.classList.add("active");
     row.dataset.plyIndex = mv.index;
+    row.dataset.moveListIndex = idx;
+
     const num = document.createElement("div");
     num.className = "move-number small";
-    num.textContent = mv.ply + (mv.color === "w" ? "w" : "b");
+    const moveNo = mv.moveNumber || Math.floor(idx / 2) + 1;
+    num.textContent = moveNo + (mv.color === "w" ? "." : "…");
+
     const san = document.createElement("div");
     san.className = "move-san";
     san.textContent = mv.san;
+
     const barWrap = document.createElement("div");
     barWrap.className = "bar-wrap";
     if (mv.duration == null || isNaN(mv.duration)) {
@@ -101,30 +195,171 @@ function renderMovesList(flatMoves) {
       bar.style.width = widthPercent + "%";
       barWrap.appendChild(bar);
     }
+
     const t = document.createElement("div");
     t.className = "move-time small";
     t.textContent = mv.duration == null ? "-" : fmtSeconds(mv.duration);
+
     row.appendChild(num);
     row.appendChild(san);
     row.appendChild(barWrap);
     row.appendChild(t);
-    row.setAttribute("role", "button");
-    row.setAttribute("tabindex", "0");
+
+    row.setAttribute("role", "option");
+    row.setAttribute("tabindex", idx === focusIdx ? "0" : "-1");
+    row.setAttribute("aria-selected", isSelected ? "true" : "false");
     row.addEventListener("click", () => setSelectedMoveIndex(idx));
     row.addEventListener("keydown", (e) => {
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
         setSelectedMoveIndex(idx);
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        const nextIdx = Math.min(moves.length - 1, idx + 1);
+        setSelectedMoveIndex(nextIdx, { focusRow: true });
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        const prevIdx = Math.max(0, idx - 1);
+        setSelectedMoveIndex(prevIdx, { focusRow: true });
       }
     });
-    container.appendChild(row);
+    frag.appendChild(row);
   });
+
+  container.appendChild(frag);
+}
+
+function updateActiveMoveRow(opts) {
+  const container = el("movesList");
+  if (!container) return;
+  const rows = container.querySelectorAll(".move-row");
+  if (!rows.length) return;
+  const focusIdx = selectedMoveIndex >= 0 && selectedMoveIndex < rows.length ? selectedMoveIndex : 0;
+  let activeRow = null;
+  rows.forEach((row, idx) => {
+    const isActive = idx === selectedMoveIndex;
+    row.classList.toggle("active", isActive);
+    row.setAttribute("aria-selected", isActive ? "true" : "false");
+    row.setAttribute("tabindex", idx === focusIdx ? "0" : "-1");
+    if (isActive) activeRow = row;
+  });
+  if (activeRow) {
+    scrollMoveRowIntoListView(container, activeRow);
+    if (opts && opts.focusRow && typeof activeRow.focus === "function") {
+      activeRow.focus();
+    }
+  }
+}
+
+function renderGameStatsCard() {
+  const card = el("gameStatsCard");
+  if (!card) return;
+  card.innerHTML = "";
+
+  if (!currentGame || !flatMoves || flatMoves.length === 0) {
+    card.style.display = "none";
+    return;
+  }
+
+  const isDaily = currentGame.time_class === "daily";
+  const troubleThresholdSec = currentGame.time_class === "bullet" ? 10 : 30;
+  const stats = computeGameTimeStats(flatMoves, { isDaily, troubleThresholdSec });
+  if (stats.w.timedMoveCount === 0 && stats.b.timedMoveCount === 0) {
+    card.style.display = "none";
+    return;
+  }
+
+  const perspective = getGamePerspective(currentGame, sessionUsername || (el("username") && el("username").value));
+  const colorOrder = userColor === "b" ? ["b", "w"] : ["w", "b"];
+
+  for (const color of colorOrder) {
+    const sideStats = stats[color];
+    const sideDiv = document.createElement("div");
+    sideDiv.className = "stats-side";
+    if (color === userColor) sideDiv.classList.add("stats-side-user");
+
+    const title = document.createElement("div");
+    title.className = "stats-side-title";
+    const name = color === "w" ? perspective.white : perspective.black;
+    const emoji = getColorPieceEmoji(color);
+    const estBadge = sideStats.isEstimated ? " (est.)" : "";
+    title.textContent = `${emoji} ${name}${estBadge}`;
+    sideDiv.appendChild(title);
+
+    const metrics = document.createElement("div");
+    metrics.className = "stats-metrics";
+
+    if (sideStats.totalTime != null) {
+      const totalSpan = document.createElement("span");
+      const partialNote = sideStats.isIncomplete
+        ? ` (${sideStats.timedMoveCount}/${sideStats.moveCount} timed)`
+        : "";
+      totalSpan.textContent = `Total: ${fmtSeconds(sideStats.totalTime)}${partialNote}`;
+      metrics.appendChild(totalSpan);
+    }
+
+    if (sideStats.avgTime != null) {
+      const avgSpan = document.createElement("span");
+      avgSpan.textContent = `Avg: ${fmtSeconds(sideStats.avgTime)}/mv`;
+      metrics.appendChild(avgSpan);
+    }
+
+    if (sideStats.longestMove) {
+      const longestWrap = document.createElement("span");
+      longestWrap.textContent = "Longest: ";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "longest-move-btn";
+      const mv = sideStats.longestMove;
+      const moveNo = mv.moveNumber || Math.floor(mv.index / 2) + 1;
+      const prefix = mv.color === "w" ? `${moveNo}.` : `${moveNo}…`;
+      btn.textContent = `${prefix} ${mv.san} (${fmtSeconds(mv.duration)})`;
+      btn.addEventListener("click", () => setSelectedMoveIndex(mv.index));
+      longestWrap.appendChild(btn);
+      metrics.appendChild(longestWrap);
+    }
+
+    if (sideStats.timeTroubleMoves > 0) {
+      const troubleSpan = document.createElement("span");
+      troubleSpan.className = "stats-trouble";
+      const mvWord = sideStats.timeTroubleMoves === 1 ? "move" : "moves";
+      troubleSpan.textContent = `⏱ ${sideStats.timeTroubleMoves} ${mvWord} ≤${troubleThresholdSec}s`;
+      metrics.appendChild(troubleSpan);
+    }
+
+    sideDiv.appendChild(metrics);
+    card.appendChild(sideDiv);
+  }
+
+  card.style.display = "grid";
 }
 
 function updateMoveNavigation() {
-  const hasSelection = selectedMoveIndex >= 0 && flatMoves.length > 0;
-  el("prevMoveBtn").disabled = !hasSelection || selectedMoveIndex === 0;
-  el("nextMoveBtn").disabled = !hasSelection || selectedMoveIndex === flatMoves.length - 1;
+  const hasMoves = flatMoves.length > 0;
+  const minIdx = getMinStepIndex();
+  const maxIdx = getMaxStepIndex();
+  const firstBtn = el("firstMoveBtn");
+  const prevBtn = el("prevMoveBtn");
+  const nextBtn = el("nextMoveBtn");
+  const lastBtn = el("lastMoveBtn");
+
+  const activeBefore = typeof document !== "undefined" ? document.activeElement : null;
+  const atStart = !hasMoves || selectedMoveIndex <= minIdx;
+  const atEnd = !hasMoves || selectedMoveIndex >= maxIdx;
+
+  if (firstBtn) firstBtn.disabled = atStart;
+  if (prevBtn) prevBtn.disabled = atStart;
+  if (nextBtn) nextBtn.disabled = atEnd;
+  if (lastBtn) lastBtn.disabled = atEnd;
+
+  // Keep keyboard focus from dropping to <body> when a focused navigation button becomes disabled at a boundary.
+  if (activeBefore && activeBefore.disabled) {
+    if ((activeBefore === prevBtn || activeBefore === firstBtn) && nextBtn && !nextBtn.disabled) {
+      nextBtn.focus();
+    } else if ((activeBefore === nextBtn || activeBefore === lastBtn) && prevBtn && !prevBtn.disabled) {
+      prevBtn.focus();
+    }
+  }
 }
 
 function scrollMoveRowIntoListView(container, row) {
@@ -147,263 +382,579 @@ function scrollMoveRowIntoListView(container, row) {
 }
 
 function drawInitialBoard() {
-  const chess = new Chess();
-  const pgn = currentGame && currentGame.pgn ? currentGame.pgn : "";
-  const fen = getPgnTag(pgn, "FEN");
-  if (fen) chess.load(fen);
-  drawBoard(chess, userColor);
+  const svgEl = el("svgOverlay");
+  if (typeof Chess === "undefined") {
+    const boardEl = el("board");
+    if (boardEl) boardEl.innerHTML = "";
+    if (svgEl) svgEl.innerHTML = "";
+    clearPlayerBars();
+    return;
+  }
+  const initBoard = precomputedGame ? precomputedGame.initialBoard : new Chess().board();
+  const initClocks = { w: initialTimeSeconds, b: initialTimeSeconds };
+  drawBoard(initBoard, displayOrientation, {
+    initialBoard: initBoard,
+    playerInfo: currentGame ? buildPlayerInfoForClocks(initClocks) : {},
+  });
   highlightSquares(null, null);
-  svg.innerHTML = "";
+  if (svgEl) svgEl.innerHTML = "";
 }
 
-function renderSelectedMove() {
-  renderMovesList(flatMoves);
-  updateMoveNavigation();
-  if (selectedMoveIndex < 0 || selectedMoveIndex >= flatMoves.length) {
+function renderBoardForCurrentSelection() {
+  const svgEl = el("svgOverlay");
+  if (!currentGame || !precomputedGame || flatMoves.length === 0) {
     drawInitialBoard();
     return;
   }
-  onMoveClick(flatMoves[selectedMoveIndex].index);
-  const movesList = el("movesList");
-  const activeRow = movesList.querySelector(".move-row.active");
-  if (activeRow) scrollMoveRowIntoListView(movesList, activeRow);
-}
 
-function setSelectedMoveIndex(index) {
-  if (flatMoves.length === 0) {
-    selectedMoveIndex = -1;
-    renderSelectedMove();
+  const showAfter = isShowAfterMoveEnabled();
+
+  if (selectedMoveIndex < 0) {
+    drawInitialBoard();
     return;
   }
-  selectedMoveIndex = Math.max(0, Math.min(index, flatMoves.length - 1));
-  renderSelectedMove();
+
+  // Final position step in "before move" mode (`selectedMoveIndex === flatMoves.length`)
+  if (!showAfter && selectedMoveIndex >= precomputedGame.plies.length) {
+    const lastPly = precomputedGame.plies[precomputedGame.plies.length - 1];
+    drawBoard(lastPly.boardAfter, displayOrientation, {
+      initialBoard: precomputedGame.initialBoard,
+      playerInfo: buildPlayerInfoForClocks(lastPly.clockAfter),
+    });
+    if (lastPly.from && lastPly.to) {
+      drawArrow(lastPly.from, lastPly.to);
+    } else {
+      highlightSquares(null, null);
+      if (svgEl) svgEl.innerHTML = "";
+    }
+    return;
+  }
+
+  const plyData = precomputedGame.plies[selectedMoveIndex];
+  if (!plyData) {
+    drawInitialBoard();
+    return;
+  }
+
+  const boardState = showAfter ? plyData.boardAfter : plyData.boardBefore;
+  const clocks = showAfter ? plyData.clockAfter : plyData.clockBefore;
+
+  drawBoard(boardState, displayOrientation, {
+    initialBoard: precomputedGame.initialBoard,
+    playerInfo: buildPlayerInfoForClocks(clocks),
+  });
+
+  if (plyData.from && plyData.to) {
+    drawArrow(plyData.from, plyData.to);
+  } else {
+    highlightSquares(null, null);
+    if (svgEl) svgEl.innerHTML = "";
+  }
+}
+
+function renderSelectedMove(opts) {
+  updateActiveMoveRow(opts);
+  updateMoveNavigation();
+  renderBoardForCurrentSelection();
+}
+
+function setSelectedMoveIndex(index, opts) {
+  if (flatMoves.length === 0) {
+    selectedMoveIndex = -1;
+    renderSelectedMove(opts);
+    return;
+  }
+  const minIdx = getMinStepIndex();
+  const maxIdx = getMaxStepIndex();
+  selectedMoveIndex = Math.max(minIdx, Math.min(index, maxIdx));
+  renderSelectedMove(opts);
+}
+
+function updateLoadMoreButton() {
+  const btn = el("loadMoreBtn");
+  if (!btn) return;
+  const hasMore = Boolean(sessionArchives && sessionArchivesLoaded < sessionArchives.length);
+  btn.style.display = hasMore ? "" : "none";
+  btn.disabled = false;
+  btn.textContent = "Load older games";
+}
+
+function updateOpenGameLink() {
+  const link = el("openGameLink");
+  if (!link) return;
+  const url = currentGame ? getGameUrl(currentGame) : null;
+  if (url) {
+    link.href = url;
+    link.style.display = "";
+  } else {
+    link.removeAttribute("href");
+    link.style.display = "none";
+  }
+}
+
+function clearCurrentGameDisplay() {
+  currentGame = null;
+  flatMoves = [];
+  precomputedGame = null;
+  initialTimeSeconds = null;
+  selectedMoveIndex = -1;
+  displayOrientation = "w";
+  renderMovesList(flatMoves);
+  renderGameStatsCard();
+  updateOpenGameLink();
+  updateMoveNavigation();
+  drawInitialBoard();
+}
+
+function resetGamesSelect(placeholderText, disabled) {
+  filteredGameList = [];
+  const select = el("gamesSelect");
+  if (!select) return;
+  select.innerHTML = "";
+  const opt = document.createElement("option");
+  opt.value = "";
+  opt.textContent = placeholderText;
+  select.appendChild(opt);
+  select.disabled = Boolean(disabled);
+}
+
+function updateArchiveStatusText() {
+  if (!sessionArchives) return;
+  const archiveWord = sessionArchivesLoaded === 1 ? "archive" : "archives";
+  setStatusMessage(
+    el("status"),
+    `Loaded ${allLoadedGames.length} games from ${sessionArchivesLoaded} recent ${archiveWord}.`,
+    false
+  );
+}
+
+function applyFiltersAndPopulateSelect(opts) {
+  const options = opts || {};
+  const preserveCurrent = Boolean(options.preserveCurrent && currentGame);
+  const allowDeepLinkSelect = Boolean(options.allowDeepLinkSelect && pendingDeepLinkGameId);
+  const timeClassEl = el("timeClassFilter");
+  const hideBotsEl = el("hideBotsCheckbox");
+  const timeClassVal = timeClassEl ? timeClassEl.value : "all";
+  const hideBots = hideBotsEl ? Boolean(hideBotsEl.checked) : false;
+
+  filteredGameList = allLoadedGames.filter((g) => {
+    if (timeClassVal !== "all" && g.time_class !== timeClassVal) return false;
+    if (hideBots && isBotGame(g)) return false;
+    return true;
+  });
+
+  // Relax filters only when an archive load explicitly located the pending deep-linked game.
+  if (allowDeepLinkSelect) {
+    const inFiltered = filteredGameList.some((g) => matchesGameId(g, pendingDeepLinkGameId));
+    if (!inFiltered && allLoadedGames.some((g) => matchesGameId(g, pendingDeepLinkGameId))) {
+      if (timeClassEl) timeClassEl.value = "all";
+      if (hideBotsEl) hideBotsEl.checked = false;
+      filteredGameList = allLoadedGames.slice();
+    }
+  }
+
+  const select = el("gamesSelect");
+  select.innerHTML = "";
+  select.disabled = false;
+
+  if (filteredGameList.length === 0) {
+    resetGamesSelect(
+      allLoadedGames.length === 0
+        ? "No games found in recent archives"
+        : "No games match the current filter",
+      false
+    );
+    clearCurrentGameDisplay();
+    return;
+  }
+
+  const frag = document.createDocumentFragment();
+  filteredGameList.forEach((g, i) => {
+    const opt = document.createElement("option");
+    const perspective = getGamePerspective(g, sessionUsername);
+    const when = formatGameSelectDate(g.end_time);
+    const typeLabel = getGameTypeLabel(g);
+    const colorEmoji = getColorPieceEmoji(perspective.myColor);
+    const outcomeEmoji = getOutcomeEmoji(g, perspective.myColor);
+    opt.value = String(i);
+    const labelParts = [`${colorEmoji} ${perspective.opponent}`, typeLabel, outcomeEmoji];
+    if (when) labelParts.unshift(when);
+    opt.textContent = labelParts.join(" — ");
+    frag.appendChild(opt);
+  });
+  select.appendChild(frag);
+
+  let targetIdx = 0;
+  let preserveUrlGameParam = false;
+
+  if (allowDeepLinkSelect) {
+    const deepIdx = filteredGameList.findIndex((g) => matchesGameId(g, pendingDeepLinkGameId));
+    if (deepIdx >= 0) {
+      targetIdx = deepIdx;
+      pendingDeepLinkGameId = "";
+    } else {
+      // Requested game was not found yet; preserve `?game=...` in URL so user can click "Load older games".
+      preserveUrlGameParam = true;
+    }
+  } else if (preserveCurrent) {
+    const curId = getGameId(currentGame);
+    const existingIdx = filteredGameList.findIndex((g) => g === currentGame || (curId && matchesGameId(g, curId)));
+    if (existingIdx >= 0) targetIdx = existingIdx;
+  }
+
+  select.value = String(targetIdx);
+  if (!preserveCurrent || filteredGameList[targetIdx] !== currentGame) {
+    onGameSelectChange({ preserveUrlGameParam });
+  }
 }
 
 async function loadArchivesForUser(username) {
-  el("status").textContent = "Loading archives...";
+  const cleanUser = (username || "").trim();
+  const generation = ++sessionGeneration;
+  const loadBtn = el("loadGamesBtn");
+  if (loadBtn) loadBtn.disabled = true;
+
+  setStatusMessage(el("status"), "Loading archives...", false);
+  if (el("loadMoreBtn")) el("loadMoreBtn").style.display = "none";
+
+  sessionArchives = null;
+  sessionArchivesLoaded = 0;
+  sessionUsername = cleanUser;
+  allLoadedGames = [];
+  resetGamesSelect("Loading games...", true);
+  clearCurrentGameDisplay();
+
   try {
-    const url = `https://api.chess.com/pub/player/${encodeURIComponent(username)}/games/archives`;
+    const url = `https://api.chess.com/pub/player/${encodeURIComponent(cleanUser.toLowerCase())}/games/archives`;
     const res = await fetch(url);
-    if (!res.ok) throw new Error("Could not fetch archives: " + res.status);
+    if (generation !== sessionGeneration) return;
+    if (!res.ok) throw new Error(formatChessApiError(res.status, cleanUser, "archives"));
     const data = await res.json();
-    // archives is array of URLs ordered oldest->newest
-    let archives = data.archives || [];
-    archives = ensureCurrentMonthArchive(archives, username);
-    if (!archives || archives.length === 0) throw new Error("No archives found for user.");
-    const { games: loadedGames, archivesLoaded } = await loadRecentGamesFromArchives(fetch, archives, {
-      minGames: MIN_GAMES_TO_LOAD,
-      maxArchives: MAX_ARCHIVES_TO_LOAD,
-      onArchiveLoadStart: (archiveIndex) => {
-        el("status").textContent = archiveIndex === 0
-          ? "Loading latest archive..."
-          : "Loading previous archive...";
-      },
-    });
-    let games = loadedGames;
-    // Show most recent games first (chess.com archives are returned in
-    // chronological order, oldest first)
-    games = games.slice().sort((a, b) => (b.end_time || 0) - (a.end_time || 0));
-    // Populate select with recent games (limit 80)
-    const select = el("gamesSelect");
-    select.innerHTML = "";
-    if (games.length === 0) {
-      const opt = document.createElement("option");
-      opt.value = "";
-      opt.textContent = "No games found in recent archives";
-      select.appendChild(opt);
+    if (generation !== sessionGeneration) return;
+
+    const rawArchives = Array.isArray(data.archives) ? data.archives : [];
+    const archives = ensureCurrentMonthArchive(rawArchives, cleanUser);
+    const hasSyntheticCurrentMonth = archives.length > rawArchives.length;
+    if (archives.length === 0) throw new Error("No archives found for user.");
+
+    const { games: loadedGames, archivesLoaded, droppedLatestArchive, failedArchives, rateLimited } =
+      await loadRecentGamesFromArchives(archiveFetch, archives, {
+        minGames: MIN_GAMES_TO_LOAD,
+        maxArchives: MAX_ARCHIVES_TO_LOAD,
+        hasSyntheticCurrentMonth,
+        onArchiveLoadStart: (archiveIndex) => {
+          if (generation !== sessionGeneration) return;
+          setStatusMessage(
+            el("status"),
+            archiveIndex === 0 ? "Loading latest archive..." : "Loading previous archive...",
+            false
+          );
+        },
+      });
+    if (generation !== sessionGeneration) return;
+
+    if (droppedLatestArchive) {
+      archives.pop();
     }
-    games.slice(0, 80).forEach((g, i) => {
-      const opt = document.createElement("option");
-      const perspective = getGamePerspective(g, username);
-      const when = formatGameSelectDate(g.end_time);
-      const typeLabel = getGameTypeLabel(g);
-      const colorEmoji = getColorPieceEmoji(perspective.myColor);
-      const outcomeEmoji = getOutcomeEmoji(g, perspective.myColor);
-      opt.value = i;
-      const labelParts = [`${colorEmoji} ${perspective.opponent}`, typeLabel, outcomeEmoji];
-      if (when) labelParts.unshift(when);
-      opt.textContent = labelParts.join(" — ");
-      opt.dataset.gameIndex = i;
-      select.appendChild(opt);
-    });
-    const archiveWord = archivesLoaded === 1 ? "archive" : "archives";
-    el("status").textContent = "Loaded " + games.length + " games from " + archivesLoaded + " recent " + archiveWord + ".";
-    // store month games list in currentGamesList for selection usage
-    currentGameList = games;
-    // auto-select first if present
-    if (games.length > 0) {
-      select.selectedIndex = 0;
-      await onGameSelectChange();
-    } else {
-      currentGame = null;
-      flatMoves = [];
-      moveSanList = [];
-      selectedMoveIndex = -1;
-      renderMovesList(flatMoves);
-      updateMoveNavigation();
-      if (typeof Chess !== "undefined") {
-        drawInitialBoard();
-      } else {
-        el("board").innerHTML = "";
-        svg.innerHTML = "";
+    if (rateLimited && loadedGames.length === 0) {
+      throw new Error(formatChessApiError(429, cleanUser, "archives"));
+    }
+    if (archives.length === 0) {
+      throw new Error("No archives found for user.");
+    }
+    if (failedArchives.length > 0 && loadedGames.length === 0 && archivesLoaded === failedArchives.length) {
+      const firstStatus = failedArchives[0].status;
+      throw new Error(
+        firstStatus
+          ? formatChessApiError(firstStatus, null, "archives")
+          : "Network error while loading archives."
+      );
+    }
+
+    sessionArchives = archives;
+    sessionArchivesLoaded = archivesLoaded;
+    allLoadedGames = loadedGames.slice().sort((a, b) => (b.end_time || 0) - (a.end_time || 0));
+
+    let deepLinkSearchError = null;
+    if (pendingDeepLinkGameId) {
+      let extraSearched = 0;
+      while (
+        !allLoadedGames.some((g) => matchesGameId(g, pendingDeepLinkGameId)) &&
+        sessionArchivesLoaded < sessionArchives.length &&
+        extraSearched < MAX_DEEP_LINK_EXTRA_ARCHIVES
+      ) {
+        setStatusMessage(el("status"), "Searching older archives for linked game...", false);
+        const nextUrl = sessionArchives[sessionArchives.length - 1 - sessionArchivesLoaded];
+        try {
+          const extraRes = await archiveFetch(nextUrl);
+          if (generation !== sessionGeneration) return;
+          if (!extraRes || !extraRes.ok) {
+            deepLinkSearchError = formatChessApiError(
+              extraRes ? extraRes.status : 0,
+              null,
+              "archive"
+            );
+            break;
+          }
+          const extraData = await extraRes.json();
+          if (generation !== sessionGeneration) return;
+          const extraGames = extraData && Array.isArray(extraData.games) ? extraData.games : [];
+          allLoadedGames = allLoadedGames.concat(extraGames);
+          sessionArchivesLoaded++;
+          extraSearched++;
+        } catch (err) {
+          if (generation !== sessionGeneration) return;
+          deepLinkSearchError = err instanceof Error ? err.message : String(err);
+          break;
+        }
       }
     }
+
+    allLoadedGames.sort((a, b) => (b.end_time || 0) - (a.end_time || 0));
+    const deepLinkStillMissing = Boolean(
+      pendingDeepLinkGameId && !allLoadedGames.some((g) => matchesGameId(g, pendingDeepLinkGameId))
+    );
+
+    updateArchiveStatusText();
+    updateLoadMoreButton();
+    applyFiltersAndPopulateSelect({ preserveCurrent: false, allowDeepLinkSelect: true });
+
+    if (deepLinkSearchError) {
+      setStatusMessage(
+        el("status"),
+        `Stopped searching for linked game: ${deepLinkSearchError}`,
+        true
+      );
+    } else if (deepLinkStillMissing) {
+      const moreHint = sessionArchivesLoaded < sessionArchives.length
+        ? ' Click "Load older games" to keep searching.'
+        : "";
+      setStatusMessage(
+        el("status"),
+        `Linked game not found in the ${sessionArchivesLoaded} most recent archives.${moreHint}`,
+        false
+      );
+    } else if (rateLimited) {
+      setStatusMessage(
+        el("status"),
+        `Loaded ${allLoadedGames.length} games before hitting Chess.com rate limit (429).`,
+        true
+      );
+    }
   } catch (err) {
-    currentGame = null;
-    flatMoves = [];
-    moveSanList = [];
-    selectedMoveIndex = -1;
-    el("status").textContent = "";
-    el("movesList").textContent = "Error: " + err.message;
-    updateMoveNavigation();
-    if (typeof Chess !== "undefined") {
-      drawInitialBoard();
-    } else {
-      el("board").innerHTML = "";
-      svg.innerHTML = "";
+    if (generation !== sessionGeneration) return;
+    const msg = err instanceof Error ? err.message : String(err);
+    resetGamesSelect("Unable to load games", false);
+    clearCurrentGameDisplay();
+    setStatusMessage(el("status"), "Error: " + msg, true);
+    if (el("movesList")) el("movesList").textContent = "Error: " + msg;
+  } finally {
+    if (generation === sessionGeneration && loadBtn) {
+      loadBtn.disabled = false;
     }
   }
 }
 
-async function onGameSelectChange() {
-  const select = el("gamesSelect");
-  const idx = select.selectedIndex;
-  if (idx < 0) return;
-  const game = currentGameList[idx];
-  if (!game) return;
-  currentGame = game;
-  // Show metadata
-  const perspective = getGamePerspective(game, el("username").value);
-  // Determine which color the logged-in user is playing
-  if (perspective.myColor === "b") {
-    userColor = "b";
-  } else {
-    // Default to white if the username matches white or is unrecognised
-    userColor = "w";
+async function loadOlderArchive() {
+  if (!sessionArchives || sessionArchivesLoaded >= sessionArchives.length) return;
+  const generation = sessionGeneration;
+  const btn = el("loadMoreBtn");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Loading...";
   }
-  // parse PGN
+  setStatusMessage(el("status"), "Loading older archive...", false);
+
+  try {
+    const nextUrl = sessionArchives[sessionArchives.length - 1 - sessionArchivesLoaded];
+    const res = await archiveFetch(nextUrl);
+    if (generation !== sessionGeneration) return;
+    if (!res.ok) throw new Error(formatChessApiError(res.status, null, "archive"));
+    const monthData = await res.json();
+    if (generation !== sessionGeneration) return;
+    const monthGames = monthData && Array.isArray(monthData.games) ? monthData.games : [];
+
+    allLoadedGames = allLoadedGames
+      .concat(monthGames)
+      .sort((a, b) => (b.end_time || 0) - (a.end_time || 0));
+    sessionArchivesLoaded++;
+
+    const foundPending = Boolean(
+      pendingDeepLinkGameId && monthGames.some((g) => matchesGameId(g, pendingDeepLinkGameId))
+    );
+    updateArchiveStatusText();
+    updateLoadMoreButton();
+    applyFiltersAndPopulateSelect({
+      preserveCurrent: !foundPending,
+      allowDeepLinkSelect: foundPending,
+    });
+  } catch (err) {
+    if (generation !== sessionGeneration) return;
+    const msg = err instanceof Error ? err.message : String(err);
+    setStatusMessage(el("status"), "Error: " + msg, true);
+    updateLoadMoreButton();
+  }
+}
+
+function onGameSelectChange(opts) {
+  const options = opts || {};
+  const select = el("gamesSelect");
+  if (!select || select.value === "") return;
+  const idx = parseInt(select.value, 10);
+  if (isNaN(idx) || idx < 0 || idx >= filteredGameList.length) return;
+  const game = filteredGameList[idx];
+  if (!game) return;
+
+  if (options.isManual) {
+    pendingDeepLinkGameId = "";
+  }
+
+  currentGame = game;
+  const currentUserInput = sessionUsername || (el("username") ? el("username").value : "");
+  const perspective = getGamePerspective(game, currentUserInput);
+  userColor = perspective.myColor === "b" ? "b" : "w";
+  displayOrientation = userColor;
+
   const pgn = game.pgn || "";
   const parsedMoves = parseMovesWithClocks(pgn);
-  // initial time try to detect from TimeControl in PGN or game.time_control
   const timeControl = getPgnTag(pgn, "TimeControl") || game.time_control || null;
   const { initial, increment } = parseTimeControl(timeControl);
   initialTimeSeconds = initial;
-  // compute flat moves
+
   flatMoves = computeDurations(parsedMoves, initialTimeSeconds, increment, {
     isDaily: game.time_class === "daily",
   });
-  // Build move SAN list (flatten SANs in order) to feed chess.js
-  moveSanList = [];
-  parsedMoves.forEach((m) => {
-    if (m.white && m.white.san) moveSanList.push(m.white.san);
-    if (m.black && m.black.san) moveSanList.push(m.black.san);
-  });
-  setSelectedMoveIndex(flatMoves.length > 0 ? 0 : -1);
-  el("status").textContent = flatMoves.length > 0
-    ? ""
-    : "Game loaded, but no move data was found.";
-}
 
-// When user clicks a move from the list
-function onMoveClick(plyIndex) {
-  if (!currentGame) return;
-  // build chess instance and apply moves up to the plyIndex (but not the selected move)
-  const chess = new Chess();
-  // start FEN if present
-  const pgn = currentGame.pgn || "";
-  const fen = getPgnTag(pgn, "FEN");
-  if (fen) chess.load(fen);
-  // apply moves up to plyIndex (we want position before move at plyIndex)
-  for (let i = 0; i < plyIndex; i++) {
-    const san = moveSanList[i];
-    if (!san) break;
-    const m = chess.move(san, { sloppy: true });
-    if (!m) {
-      // couldn't apply SAN? attempt sloppy fallback
-      // try removing annotations like +, #, ?!
-      const clean = san.replace(/[+#?!]+/g, "");
-      chess.move(clean, { sloppy: true });
-    }
+  precomputedGame = typeof Chess !== "undefined"
+    ? precomputeGamePositions(Chess, pgn, flatMoves, initialTimeSeconds)
+    : null;
+
+  if (!options.preserveUrlGameParam) {
+    updateUrlParams({
+      user: currentUserInput.trim() || null,
+      game: getGameId(game),
+    });
   }
-  // now the next move to apply is moveSanList[plyIndex]
-  const nextSan = moveSanList[plyIndex];
-  let moveObj = null;
-  if (nextSan) {
-    moveObj = chess.move(nextSan, { sloppy: true });
-    // moveObj is the move that was just made; but we want the position before that move (starting position)
-    // So undo it to go back to starting position
-    if (moveObj) chess.undo();
-  }
-  // draw position before move
-  drawBoard(chess, userColor);
-  // draw arrow if we have moveObj or can compute move from sloppy attempt
-  if (!moveObj && nextSan) {
-    // try to compute legal moves that match SAN
-    try {
-      moveObj = chess.move(nextSan, { sloppy: true });
-      if (moveObj) chess.undo();
-    } catch (e) {}
-  }
-  if (moveObj) {
-    drawArrow(moveObj.from, moveObj.to);
-  } else {
-    highlightSquares(null, null);
-    svg.innerHTML = "";
+  updateOpenGameLink();
+  renderMovesList(flatMoves);
+  renderGameStatsCard();
+
+  setSelectedMoveIndex(flatMoves.length > 0 ? 0 : -1);
+  if (flatMoves.length === 0) {
+    setStatusMessage(el("status"), "Game loaded, but no move data was found.", false);
+  } else if (precomputedGame && precomputedGame.desyncedAt >= 0) {
+    setStatusMessage(
+      el("status"),
+      `Board replay stopped at ply ${precomputedGame.desyncedAt + 1} (unsupported variant or move notation).`,
+      false
+    );
+  } else if (typeof Chess !== "undefined" && !precomputedGame) {
+    setStatusMessage(el("status"), "Board replay unavailable (invalid starting FEN).", false);
+  } else if (!options.preserveUrlGameParam) {
+    updateArchiveStatusText();
   }
 }
 
 function stepSelectedMove(direction) {
-  if (flatMoves.length === 0 || selectedMoveIndex < 0) return;
+  if (flatMoves.length === 0) return;
   setSelectedMoveIndex(selectedMoveIndex + direction);
 }
 
-// Wire up UI
-el("loadGamesBtn").addEventListener("click", () => {
-  const username = el("username").value.trim();
-  if (!username) {
-    alert("Enter a chess.com username");
-    return;
+function flipBoardOrientation() {
+  displayOrientation = displayOrientation === "w" ? "b" : "w";
+  renderBoardForCurrentSelection();
+}
+
+function isTextEditableTarget(target) {
+  if (!target) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName ? target.tagName.toUpperCase() : "";
+  if (tag === "SELECT" || tag === "TEXTAREA") return true;
+  if (tag === "INPUT") {
+    const type = String(target.type || "text").toLowerCase();
+    return !["checkbox", "radio", "button", "submit", "reset"].includes(type);
   }
-  updateUsernameInUrl(username);
-  loadArchivesForUser(username);
-});
-el("gamesSelect").addEventListener("change", onGameSelectChange);
-el("prevMoveBtn").addEventListener("click", () => stepSelectedMove(-1));
-el("nextMoveBtn").addEventListener("click", () => stepSelectedMove(1));
-
-document.addEventListener("keydown", (e) => {
-  if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
-  if (e.key === "ArrowLeft") { e.preventDefault(); stepSelectedMove(-1); }
-  else if (e.key === "ArrowRight") { e.preventDefault(); stepSelectedMove(1); }
-});
-
-// Allow pressing enter on username
-el("username").addEventListener("keydown", (e) => {
-  if (e.key === "Enter") el("loadGamesBtn").click();
-});
-
-// Read the username from the URL query string (supports ?user= or ?username=)
-function getUsernameFromUrl() {
-  const params = new URLSearchParams(window.location.search);
-  return params.get("user") || params.get("username") || "";
+  return false;
 }
 
-// Update the URL (without reloading the page) to reflect the current username
-function updateUsernameInUrl(username) {
-  const params = new URLSearchParams(window.location.search);
-  params.set("user", username);
-  const newUrl = `${window.location.pathname}?${params.toString()}${window.location.hash}`;
-  window.history.replaceState(null, "", newUrl);
-}
+function initMoveVisualizerPage() {
+  if (typeof document === "undefined" || !el("loadGamesBtn")) return;
 
-// On load, prefill username from URL (if present) and auto-load games; otherwise focus the field
-(function () {
+  el("loadGamesBtn").addEventListener("click", () => {
+    const username = el("username").value.trim();
+    if (!username) {
+      setStatusMessage(el("status"), "Please enter a Chess.com username.", true);
+      el("username").focus();
+      return;
+    }
+    pendingDeepLinkGameId = "";
+    updateUrlParams({ user: username, game: null });
+    loadArchivesForUser(username);
+  });
+
+  el("gamesSelect").addEventListener("change", () => onGameSelectChange({ isManual: true }));
+  el("timeClassFilter").addEventListener("change", () => applyFiltersAndPopulateSelect({ preserveCurrent: true }));
+  el("hideBotsCheckbox").addEventListener("change", () => applyFiltersAndPopulateSelect({ preserveCurrent: true }));
+  el("loadMoreBtn").addEventListener("click", loadOlderArchive);
+
+  el("firstMoveBtn").addEventListener("click", () => setSelectedMoveIndex(getMinStepIndex()));
+  el("prevMoveBtn").addEventListener("click", () => stepSelectedMove(-1));
+  el("nextMoveBtn").addEventListener("click", () => stepSelectedMove(1));
+  el("lastMoveBtn").addEventListener("click", () => setSelectedMoveIndex(getMaxStepIndex()));
+  el("flipBoardBtn").addEventListener("click", flipBoardOrientation);
+  el("showAfterMoveCheckbox").addEventListener("change", () => {
+    if (flatMoves.length > 0) {
+      setSelectedMoveIndex(Math.max(getMinStepIndex(), Math.min(selectedMoveIndex, getMaxStepIndex())));
+    } else {
+      renderBoardForCurrentSelection();
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (isTextEditableTarget(e.target)) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const tag = e.target && e.target.tagName ? e.target.tagName.toUpperCase() : "";
+    if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      stepSelectedMove(-1);
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      stepSelectedMove(1);
+    } else if (e.key === "Home" && tag !== "A" && tag !== "BUTTON") {
+      e.preventDefault();
+      setSelectedMoveIndex(getMinStepIndex());
+    } else if (e.key === "End" && tag !== "A" && tag !== "BUTTON") {
+      e.preventDefault();
+      setSelectedMoveIndex(getMaxStepIndex());
+    } else if (e.key === "f" || e.key === "F") {
+      e.preventDefault();
+      flipBoardOrientation();
+    }
+  });
+
+  el("username").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") el("loadGamesBtn").click();
+  });
+
   updateMoveNavigation();
+  pendingDeepLinkGameId = getGameIdFromUrl();
   const usernameFromUrl = getUsernameFromUrl();
+  syncNavLinks(usernameFromUrl);
   if (usernameFromUrl) {
     el("username").value = usernameFromUrl;
     loadArchivesForUser(usernameFromUrl);
   } else {
+    drawInitialBoard();
     el("username").focus();
   }
-})();
+}
+
+initMoveVisualizerPage();
+
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = {
+    formatGameSelectDate,
+    precomputeGamePositions,
+    isTextEditableTarget,
+  };
+}

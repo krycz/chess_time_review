@@ -730,3 +730,337 @@ describe("ensureCurrentMonthArchive", () => {
     ]);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Extended PGN parsing, UTC timestamps, deep-linking, caching, and stats tests
+// ---------------------------------------------------------------------------
+const {
+  parsePgnTimestamp,
+  getGameStartTime,
+  getGameEndTime,
+  getGameId,
+  matchesGameId,
+  buildGameReviewUrl,
+  computeGameTimeStats,
+  createCachedArchiveFetch,
+  isImmutablePastArchiveUrl,
+  formatChessApiError,
+  positionTooltip,
+} = require("./utils.js");
+
+describe("parseMovesWithClocks edge cases", () => {
+  test("extracts %clk from multi-tag and whitespace-padded comments", () => {
+    const pgn = `[Event "Live Chess"]
+
+1. e4 { [%clk 0:04:58] } 1... e5 {[%eval +0.15] [%clk 0:04:55]} 2. Nf3 {[%clk 0:04:50] [%emt 0:00:08]} 1-0`;
+    const moves = parseMovesWithClocks(pgn);
+    expect(moves).toHaveLength(2);
+    expect(moves[0].white).toEqual({ san: "e4", clk: 298 });
+    expect(moves[0].black).toEqual({ san: "e5", clk: 295 });
+    expect(moves[1].white).toEqual({ san: "Nf3", clk: 290 });
+  });
+
+  test("ignores NAGs, nested variations, line comments, and supports attached move numbers", () => {
+    const pgn = `1.e4 $1 (1. d4 d5 (1... Nf6 2. c4)) 1...e5 !? ; comment until newline
+2.Nf3 $14 Nc6 *`;
+    const moves = parseMovesWithClocks(pgn);
+    expect(moves).toHaveLength(2);
+    expect(moves[0].white.san).toBe("e4");
+    expect(moves[0].black.san).toBe("e5");
+    expect(moves[1].white.san).toBe("Nf3");
+    expect(moves[1].black.san).toBe("Nc6");
+  });
+});
+
+describe("PGN UTC timestamps & game IDs", () => {
+  test("parses PGN Date + StartTime strictly as UTC", () => {
+    const pgn = '[Date "2026.05.10"]\n[StartTime "14:30:00"]\n[EndDate "2026.05.11"]\n[EndTime "08:00:00"]';
+    expect(parsePgnTimestamp(pgn, "Date", "StartTime")).toBe(Date.UTC(2026, 4, 10, 14, 30, 0) / 1000);
+    expect(getGameStartTime({ pgn })).toBe(Date.UTC(2026, 4, 10, 14, 30, 0) / 1000);
+    expect(getGameEndTime({ pgn })).toBe(Date.UTC(2026, 4, 11, 8, 0, 0) / 1000);
+  });
+
+  test("falls back to end_time - fallbackDurationSec when start tags are missing", () => {
+    expect(getGameStartTime({ end_time: 200000 }, 86400)).toBe(113600);
+    expect(getGameStartTime({ end_time: 200000 })).toBeNull();
+  });
+
+  test("extracts and matches game IDs for deep-linking", () => {
+    const game = {
+      pgn: '[Link "https://www.chess.com/game/daily/987654321"]',
+      url: "https://www.chess.com/game/daily/987654321",
+    };
+    expect(getGameId(game)).toBe("daily/987654321");
+    expect(matchesGameId(game, "daily/987654321")).toBe(true);
+    expect(matchesGameId(game, "987654321")).toBe(true);
+    expect(matchesGameId(game, "111111")).toBe(false);
+    expect(buildGameReviewUrl(game, "kr_cz")).toBe("index.html?user=kr_cz&game=daily%2F987654321");
+  });
+});
+
+describe("computeGameTimeStats", () => {
+  test("computes total, average, longest move, and time trouble counts", () => {
+    const flatMoves = [
+      { index: 0, ply: 1, moveNumber: 1, color: "w", san: "e4", duration: 4, clkAfter: 176 },
+      { index: 1, ply: 2, moveNumber: 1, color: "b", san: "e5", duration: 10, clkAfter: 170 },
+      { index: 2, ply: 3, moveNumber: 2, color: "w", san: "Nf3", duration: 150, clkAfter: 26 },
+      { index: 3, ply: 4, moveNumber: 2, color: "b", san: "Nc6", duration: 20, clkAfter: 150 },
+    ];
+    const stats = computeGameTimeStats(flatMoves, { troubleThresholdSec: 30, isDaily: false });
+    expect(stats.w.totalTime).toBe(154);
+    expect(stats.w.avgTime).toBe(77);
+    expect(stats.w.longestMove.san).toBe("Nf3");
+    expect(stats.w.timeTroubleMoves).toBe(1);
+    expect(stats.b.totalTime).toBe(30);
+    expect(stats.b.timeTroubleMoves).toBe(0);
+  });
+});
+
+describe("synthetic current-month 404 & past-archive caching", () => {
+  test("drops synthetic current-month 404 without wasting maxArchives slots", async () => {
+    const archives = [
+      "https://api.chess.com/pub/player/u/games/2026/07",
+      "https://api.chess.com/pub/player/u/games/2026/08",
+      "https://api.chess.com/pub/player/u/games/2026/09",
+    ];
+    const fetchMock = jest.fn(async (url) => {
+      if (url.endsWith("2026/09")) return { ok: false, status: 404, json: async () => ({}) };
+      return { ok: true, status: 200, json: async () => ({ games: [{ url }] }) };
+    });
+
+    const res = await loadRecentGamesFromArchives(fetchMock, archives, {
+      minGames: 0,
+      minArchives: 2,
+      maxArchives: 2,
+      hasSyntheticCurrentMonth: true,
+    });
+
+    expect(res.droppedLatestArchive).toBe(true);
+    expect(res.archivesLoaded).toBe(2);
+    expect(res.games).toHaveLength(2);
+  });
+
+  test("caches immutable past archives in storage and refreshes current month", async () => {
+    const store = new Map();
+    const mockStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, v),
+    };
+    const now = () => new Date("2026-09-15T00:00:00Z");
+    expect(isImmutablePastArchiveUrl("https://api.chess.com/pub/player/a/games/2026/08", now())).toBe(true);
+    expect(isImmutablePastArchiveUrl("https://api.chess.com/pub/player/a/games/2026/09", now())).toBe(false);
+
+    const baseFetch = jest.fn(async (url) => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ games: [{ id: url }] }),
+    }));
+    const cachedFetch = createCachedArchiveFetch(baseFetch, { storage: mockStorage, now });
+
+    await cachedFetch("https://api.chess.com/pub/player/cached_user/games/2026/08");
+    await cachedFetch("https://api.chess.com/pub/player/cached_user/games/2026/08");
+    expect(baseFetch).toHaveBeenCalledTimes(1);
+
+    await cachedFetch("https://api.chess.com/pub/player/cached_user/games/2026/09");
+    await cachedFetch("https://api.chess.com/pub/player/cached_user/games/2026/09");
+    expect(baseFetch).toHaveBeenCalledTimes(3);
+  });
+
+  test("formats user-friendly 404 and 429 Chess.com errors", () => {
+    expect(formatChessApiError(404, "nobody")).toContain('"nobody" was not found');
+    expect(formatChessApiError(429, "kr_cz")).toContain("rate limit");
+  });
+});
+
+describe("positionTooltip & custom FEN captured pieces", () => {
+  test("clamps tooltip coordinates inside viewport bounds", () => {
+    const origW = global.window;
+    global.window = { innerWidth: 300, innerHeight: 200 };
+    const tip = {
+      style: {},
+      getBoundingClientRect: () => ({ width: 120, height: 80 }),
+    };
+    positionTooltip(tip, 250, 170, 12, 12);
+    expect(parseInt(tip.style.left, 10)).toBeLessThanOrEqual(300 - 120 - 8);
+    expect(parseInt(tip.style.top, 10)).toBeLessThanOrEqual(200 - 80 - 8);
+    global.window = origW;
+  });
+
+  test("supports custom starting board in getCapturedPieces without false deficits", () => {
+    const customStart = makeBoard([
+      { color: "w", type: "k" },
+      { color: "w", type: "r" },
+      { color: "b", type: "k" },
+      { color: "b", type: "r" },
+    ]);
+    const afterCapture = makeBoard([
+      { color: "w", type: "k" },
+      { color: "w", type: "r" },
+      { color: "b", type: "k" },
+    ]);
+    const { capturedByWhite, capturedByBlack, delta } = getCapturedPieces(afterCapture, customStart);
+    expect(capturedByWhite).toEqual({ p: 0, n: 0, b: 0, r: 1, q: 0 });
+    expect(capturedByBlack).toEqual({ p: 0, n: 0, b: 0, r: 0, q: 0 });
+    expect(delta).toBe(5);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Security, parser, cache isolation, 429 handling & clamping regressions
+// ---------------------------------------------------------------------------
+const {
+  getPgnTag,
+  getGameUrl,
+  getGameTypeLabel,
+  getUsernameFromUrl,
+} = require("./utils.js");
+
+describe("URL sanitization, PGN header isolation, and prototype safety", () => {
+  test("getGameUrl blocks javascript:, data:, and non-chess.com URLs", () => {
+    expect(getGameUrl({ pgn: '[Link "javascript:alert(1)"]' })).toBeNull();
+    expect(getGameUrl({ url: "data:text/html,<script>alert(1)</script>" })).toBeNull();
+    expect(getGameUrl({ url: "https://evil.example/game/live/1" })).toBeNull();
+    expect(getGameUrl({ pgn: '[Link "https://www.chess.com/game/live/42"]' })).toBe(
+      "https://www.chess.com/game/live/42"
+    );
+  });
+
+  test("getPgnTag ignores fake tags embedded inside movetext comments", () => {
+    const pgn = '[Event "Live Chess"]\n\n1. e4 {[Link "https://www.chess.com/game/live/999"]} 1-0';
+    expect(getPgnTag(pgn, "Event")).toBe("Live Chess");
+    expect(getPgnTag(pgn, "Link")).toBeNull();
+  });
+
+  test("prototype keys like constructor/toString do not leak into labels or methods", () => {
+    expect(getGameTypeLabel({ time_class: "constructor", time_control: "300" })).toBe("♟️ 5+0");
+    expect(getGameResultMethod("win", "toString", "win")).toBeNull();
+  });
+
+  test("getUsernameFromUrl trims whitespace and buildGameReviewUrl returns null without ID", () => {
+    expect(getUsernameFromUrl("?user=%20kr_cz%20")).toBe("kr_cz");
+    expect(buildGameReviewUrl({ pgn: "" }, "kr_cz")).toBeNull();
+  });
+});
+
+describe("PGN parser variation spacing, attached NAGs, clock gaps, and timestamps", () => {
+  test("preserves token boundary around variations without surrounding spaces and splits attached NAGs", () => {
+    const moves = parseMovesWithClocks("1. e4$1(1. d4 d5)e5$2 2. Nf3! Nc6 *");
+    expect(moves).toHaveLength(2);
+    expect(moves[0].white.san).toBe("e4");
+    expect(moves[0].black.san).toBe("e5");
+    expect(moves[1].white.san).toBe("Nf3!");
+    expect(moves[1].black.san).toBe("Nc6");
+  });
+
+  test("resets side clock on missing %clk so multi-move gaps do not skew stats", () => {
+    const pgn = `[TimeControl "600"]
+
+1. e4 {[%clk 0:09:50]} e5 {[%clk 0:09:55]} 2. Nf3 Nc6 {[%clk 0:09:40]} 3. Bb5 {[%clk 0:08:00]} a6 {[%clk 0:09:30]} *`;
+    const parsed = parseMovesWithClocks(pgn);
+    const flat = computeDurations(parsed, 600, 0);
+    // White move 2 has no clk -> duration null; white move 3 cannot compute single-move duration -> also null
+    expect(flat[0].duration).toBe(10);
+    expect(flat[2].duration).toBeNull();
+    expect(flat[4].duration).toBeNull();
+    // Black has continuous clocks: 5s, 15s, 10s
+    expect(flat[1].duration).toBe(5);
+    expect(flat[3].duration).toBe(15);
+    expect(flat[5].duration).toBe(10);
+
+    const stats = computeGameTimeStats(flat, { isDaily: false });
+    expect(stats.w.isIncomplete).toBe(true);
+    expect(stats.w.timedMoveCount).toBe(1);
+    expect(stats.w.moveCount).toBe(3);
+    expect(stats.b.isIncomplete).toBe(false);
+  });
+
+  test("parseClockToSeconds rejects negative, blank, and >4 segment inputs", () => {
+    expect(parseClockToSeconds("-0:05:00")).toBeNull();
+    expect(parseClockToSeconds(" :05:00")).toBeNull();
+    expect(parseClockToSeconds("1:02:03:04:05")).toBeNull();
+  });
+
+  test("parsePgnTimestamp rejects invalid calendar rollover dates and parseTimeControl keeps fractional increments", () => {
+    expect(parsePgnTimestamp('[Date "2026.02.31"]\n[StartTime "12:00:00"]', "Date", "StartTime")).toBeNull();
+    expect(parseTimeControl("180+0.5")).toEqual({ initial: 180, increment: 0.5 });
+  });
+});
+
+describe("archive cache isolation, validation, grace window, and 429/status=0 handling", () => {
+  test("isolates cache instances, clones returned arrays, ignores corrupt payloads, and enforces month bounds + 24h grace", async () => {
+    const now = () => new Date("2026-09-01T12:00:00Z"); // within 24h of Aug end
+    expect(isImmutablePastArchiveUrl("https://api.chess.com/pub/player/u/games/2026/08", now())).toBe(false);
+    expect(isImmutablePastArchiveUrl("https://api.chess.com/pub/player/u/games/2026/07", now())).toBe(true);
+    expect(isImmutablePastArchiveUrl("https://api.chess.com/pub/player/u/games/2026/00", now())).toBe(false);
+    expect(isImmutablePastArchiveUrl("https://api.chess.com/pub/player/u/games/2026/13", now())).toBe(false);
+
+    const fetch1 = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ games: [{ id: "g1" }] }),
+    }));
+    const fetch2 = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ unexpected: true }),
+    }));
+
+    const cached1 = createCachedArchiveFetch(fetch1, { storage: null, now });
+    const cached2 = createCachedArchiveFetch(fetch2, { storage: null, now });
+    const url = "https://api.chess.com/pub/player/iso/games/2026/07";
+
+    const data1 = await (await cached1(url)).json();
+    data1.games.push({ id: "mutated" });
+    const data1Again = await (await cached1(url)).json();
+    expect(data1Again.games).toEqual([{ id: "g1" }]);
+    expect(fetch1).toHaveBeenCalledTimes(1);
+
+    // Second instance must not collide with instance 1, and invalid payload must not be cached
+    await (await cached2(url)).json();
+    await (await cached2(url)).json();
+    expect(fetch2).toHaveBeenCalledTimes(2);
+  });
+
+  test("loadRecentGamesFromArchives stops on 429 and does not drop synthetic month on status 0", async () => {
+    const archives = [
+      "https://api.chess.com/pub/player/u/games/2026/08",
+      "https://api.chess.com/pub/player/u/games/2026/09",
+    ];
+    const rateLimitFetch = jest.fn(async () => ({ ok: false, status: 429, json: async () => ({}) }));
+    const rlRes = await loadRecentGamesFromArchives(rateLimitFetch, archives, {
+      minGames: 6,
+      maxArchives: 2,
+      hasSyntheticCurrentMonth: true,
+    });
+    expect(rlRes.rateLimited).toBe(true);
+    expect(rlRes.droppedLatestArchive).toBe(false);
+    expect(rateLimitFetch).toHaveBeenCalledTimes(1);
+
+    const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {});
+    const netErrFetch = jest.fn(async (u) => {
+      if (u.endsWith("2026/09")) throw new Error("offline");
+      return { ok: true, status: 200, json: async () => ({ games: [{ id: 1 }] }) };
+    });
+    const netRes = await loadRecentGamesFromArchives(netErrFetch, archives, {
+      minGames: 6,
+      maxArchives: 2,
+      hasSyntheticCurrentMonth: true,
+    });
+    warnSpy.mockRestore();
+    expect(netRes.droppedLatestArchive).toBe(false);
+    expect(netRes.failedArchives).toHaveLength(1);
+  });
+
+  test("positionTooltip strictly clamps off-screen anchor coordinates inside viewport", () => {
+    const origW = global.window;
+    global.window = { innerWidth: 1000, innerHeight: 700 };
+    const tip = {
+      style: {},
+      getBoundingClientRect: () => ({ width: 260, height: 120 }),
+    };
+    positionTooltip(tip, 1400, 900, 14, 14);
+    expect(parseInt(tip.style.left, 10)).toBeLessThanOrEqual(1000 - 260 - 8);
+    expect(parseInt(tip.style.top, 10)).toBeLessThanOrEqual(700 - 120 - 8);
+    global.window = origW;
+  });
+});
