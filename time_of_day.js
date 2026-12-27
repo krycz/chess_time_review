@@ -5,6 +5,8 @@ const MAX_ARCHIVES_TO_LOAD = 2;
 const DAY_SECONDS = 86400;
 const MOVE_MARK_SECONDS = 300; // visual width of a daily-game move
 const HOLIDAY_REGION_STORAGE_KEY = "chess_time_tod_holiday_region";
+const INCLUDE_BOTS_STORAGE_KEY = "chess_time_tod_include_bots";
+const INCLUDE_ACTIVITIES_STORAGE_KEY = "chess_time_tod_include_activities";
 const HOLIDAY_CACHE_PREFIX = "chess_time_holidays:v1:";
 const HOLIDAY_FETCH_TIMEOUT_MS = 10000;
 const HOLIDAY_FALLBACK_RETRY_MS = 60000; // retry the live API this long after an offline fallback
@@ -50,17 +52,22 @@ const HOLIDAY_REGIONS = [
 
 let sessionArchives = null; // oldest -> newest
 let sessionGames = [];
+let sessionActivities = [];
 let sessionArchivesLoaded = 0;
 let sessionUsername = "";
 let sessionGeneration = 0;
 let sessionOngoingError = null;
+let sessionActivitiesError = null;
+let sessionActivitiesFetched = false;
 
+let includeBotGames = true;
+let includeOtherActivities = true;
 let selectedHolidayRegion = "";
 let holidayGeneration = 0;
 const holidayYearCache = new Map(); // "${countryCode}:${year}" -> validated live Nager.Date entries
 const holidayFallbackCache = new Map(); // "${countryCode}:${year}" -> { entries, createdAt } (offline calendar)
 const holidayInflight = new Map(); // "${countryCode}:${year}" -> Promise<{entries, usedFallback}>
-let dayIntervalsMemo = null; // { games, username, days, years } for the last buildDayIntervals call
+let dayIntervalsMemo = null; // cached buildDayIntervals result for the last games/activities/options call
 
 const archiveFetch = createCachedArchiveFetch((u) => fetch(u));
 
@@ -426,11 +433,72 @@ function localTimeSeconds(ts) {
   return d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds();
 }
 
-// Returns Map<dayKey, {date, intervals: [{from, to, kind, label, ts, moveTs, game}]}> where from/to
-// are local wall-clock seconds. Intervals crossing midnight or an offset change are split.
-function buildDayIntervals(games, username) {
+function getArchiveMonthStartTs(archiveUrl) {
+  if (typeof archiveUrl !== "string") return null;
+  const m = archiveUrl.trim().match(/\/games\/(\d{4})\/(\d{2})\/?$/i);
+  if (!m) return null;
+  const year = parseInt(m[1], 10);
+  const month = parseInt(m[2], 10);
+  if (!Number.isFinite(year) || month < 1 || month > 12) return null;
+  return Math.floor(Date.UTC(year, month - 1, 1) / 1000) - DAY_SECONDS;
+}
+
+// Compute the earliest timestamp that should be shown for non-game activities.
+// Returns null when all archives are loaded (or no archives exist) so all activities show.
+function getLoadedWindowStartTs(archives, archivesLoaded, games) {
+  if (!Array.isArray(archives) || archivesLoaded <= 0 || archivesLoaded >= archives.length) {
+    return null;
+  }
+  let earliest = getArchiveMonthStartTs(archives[archives.length - archivesLoaded]);
+  if (Array.isArray(games)) {
+    for (const g of games) {
+      if (!g || typeof g !== "object") continue;
+      if (!includeBotGames && isBotGame(g)) continue;
+      for (const ts of [getGameStartTime(g), getGameEndTime(g), g.last_activity]) {
+        if (Number.isFinite(ts) && ts > 0 && (earliest == null || ts < earliest)) {
+          earliest = ts;
+        }
+      }
+    }
+  }
+  return earliest;
+}
+
+function filterActivitiesForWindow(activities, windowStartTs) {
+  if (!includeOtherActivities || !Array.isArray(activities)) return [];
+  return activities.filter(
+    (a) =>
+      a &&
+      typeof a === "object" &&
+      Number.isFinite(a.timestamp) &&
+      a.timestamp > 0 &&
+      (windowStartTs == null || a.timestamp >= windowStartTs)
+  );
+}
+
+function formatBotGameLabel(game) {
+  const event = getPgnTag((game && game.pgn) || "", "Event") || "";
+  const prefix = /^Play vs Coach\b/i.test(event) ? "Coach" : "Bot";
+  const tc = game && game.time_class ? String(game.time_class).toLowerCase() : "";
+  return tc ? `${prefix} (${tc})` : `${prefix} game`;
+}
+
+// Returns Map<dayKey, {date, intervals: [{from, to, kind, label, ts, moveTs, game, activity, isBot, isPoint}]}> where
+// from/to are local wall-clock seconds. Multi-day intervals crossing midnight or an offset change are split.
+function buildDayIntervals(games, username, activities, opts) {
+  const options = opts || {};
+  const showBots = options.includeBots !== undefined ? Boolean(options.includeBots) : includeBotGames;
+  const showActivities = options.includeActivities !== undefined ? Boolean(options.includeActivities) : includeOtherActivities;
+  const windowStartTs = options.windowStartTs !== undefined ? options.windowStartTs : null;
+
   const days = new Map();
-  function add(startTs, endTs, kind, label, moveTs, game) {
+  function ensureDay(dayStart) {
+    const key = formatIsoDateParts(dayStart.getFullYear(), dayStart.getMonth() + 1, dayStart.getDate());
+    if (!days.has(key)) days.set(key, { date: dayStart, intervals: [] });
+    return days.get(key);
+  }
+  function add(startTs, endTs, kind, label, moveTs, game, extra) {
+    const isBot = Boolean(extra && extra.isBot);
     let cur = startTs;
     while (cur < endTs) {
       const dayStart = startOfLocalDay(cur);
@@ -454,30 +522,95 @@ function buildDayIntervals(games, username) {
         }
         probe = nextProbe;
       }
-      const key = formatIsoDateParts(dayStart.getFullYear(), dayStart.getMonth() + 1, dayStart.getDate());
-      if (!days.has(key)) days.set(key, { date: dayStart, intervals: [] });
       const from = localTimeSeconds(cur);
-      days.get(key).intervals.push({ from, to: from + segEnd - cur, kind, label, ts: cur, moveTs, game });
+      ensureDay(dayStart).intervals.push({
+        from,
+        to: from + segEnd - cur,
+        kind,
+        label,
+        ts: cur,
+        moveTs,
+        game,
+        activity: null,
+        isBot,
+        isPoint: false,
+      });
       cur = segEnd;
     }
   }
-  for (const g of games) {
-    if (isBotGame(g)) continue;
+  // Point markers stay clamped to their own local calendar day so a 23:59 event never creates a phantom row.
+  function addPoint(ts, kind, label, game, activity, extra) {
+    if (!Number.isFinite(ts) || ts <= 0) return;
+    const dayStart = startOfLocalDay(ts);
+    const center = localTimeSeconds(ts);
+    const from = Math.max(0, center - MOVE_MARK_SECONDS / 2);
+    const to = Math.min(DAY_SECONDS, center + MOVE_MARK_SECONDS / 2);
+    ensureDay(dayStart).intervals.push({
+      from,
+      to: to > from ? to : Math.min(DAY_SECONDS, from + 1),
+      kind,
+      label,
+      ts,
+      moveTs: ts,
+      game: game || null,
+      activity: activity || null,
+      isBot: Boolean(extra && extra.isBot),
+      isPoint: true,
+    });
+  }
+
+  for (const g of games || []) {
+    if (!g || typeof g !== "object") continue;
+    const bot = isBotGame(g);
+    if (bot && !showBots) continue;
     const ongoing = isOngoingGame(g);
     const end = ongoing
       ? (Number.isFinite(g.last_activity) ? g.last_activity : null)
       : getGameEndTime(g);
     if (g.time_class === "daily") {
       const start = getGameStartTime(g);
-      for (const t of getMyDailyMoveTimes(g, username, start, end)) {
-        add(t - MOVE_MARK_SECONDS / 2, t + MOVE_MARK_SECONDS / 2, "move", "Daily move", t, g);
+      const moveTimes = getMyDailyMoveTimes(g, username, start, end);
+      for (const t of moveTimes) {
+        add(
+          t - MOVE_MARK_SECONDS / 2,
+          t + MOVE_MARK_SECONDS / 2,
+          "move",
+          bot ? "Daily bot move" : "Daily move",
+          t,
+          g,
+          { isBot: bot }
+        );
+      }
+      if (moveTimes.length === 0 && bot && end != null) {
+        addPoint(end, "bot", formatBotGameLabel(g), g, null, { isBot: true });
       }
     } else {
       const start = getGameStartTime(g);
-      if (start == null || end == null || start >= end) continue;
-      add(start, end, "game", g.time_class || "live", null, g);
+      if (start != null && end != null && start < end) {
+        add(
+          start,
+          end,
+          bot ? "bot" : "game",
+          bot ? formatBotGameLabel(g) : (g.time_class || "live"),
+          null,
+          g,
+          { isBot: bot }
+        );
+      } else if (bot && end != null) {
+        addPoint(end, "bot", formatBotGameLabel(g), g, null, { isBot: true });
+      }
     }
   }
+
+  if (showActivities && Array.isArray(activities)) {
+    for (const act of activities) {
+      if (!act || typeof act !== "object") continue;
+      if (!Number.isFinite(act.timestamp) || act.timestamp <= 0) continue;
+      if (windowStartTs != null && act.timestamp < windowStartTs) continue;
+      addPoint(act.timestamp, "activity", act.label || "Activity", null, act, null);
+    }
+  }
+
   return days;
 }
 
@@ -492,19 +625,41 @@ function getYearsFromDayKeys(dayKeys) {
   return Array.from(years).sort((a, b) => a - b);
 }
 
-// Format seconds since local midnight as HH:MM; preserves 24:00 for intervals ending at midnight.
+// Format seconds since local midnight as HH:MM; preserves 24:00 for intervals ending at midnight
+// and clamps non-end timestamps at 23:59 so 23:59:30–23:59:59 do not wrap to 00:00.
 function fmtTod(secs, isEnd) {
-  const m = Math.round(secs / 60);
+  const m = isEnd ? Math.round(secs / 60) : Math.min(24 * 60 - 1, Math.round(secs / 60));
   if (isEnd && m >= 24 * 60) return "24:00";
   const clamped = ((m % (24 * 60)) + 24 * 60) % (24 * 60);
   return String(Math.floor(clamped / 60)).padStart(2, "0") + ":" + String(clamped % 60).padStart(2, "0");
 }
 
+function appendVariantToLabel(label, game) {
+  const variant = game && typeof getVariantLabel === "function" ? getVariantLabel(game.rules) : null;
+  if (!variant) return label;
+  const openParen = label.endsWith(")") ? label.lastIndexOf("(") : -1;
+  if (openParen >= 0) {
+    return `${label.slice(0, -1)}, ${variant})`;
+  }
+  return `${label} (${variant})`;
+}
+
 function buildMarkerDescription(iv, username) {
+  if (iv.kind === "activity") {
+    const timeStr = fmtTod(localTimeSeconds(iv.moveTs), false);
+    const detail = iv.activity && iv.activity.detail ? ` (${iv.activity.detail})` : "";
+    return `${iv.label} ~${timeStr}${detail}`;
+  }
   const ongoing = Boolean(iv.game && isOngoingGame(iv.game));
-  const base = iv.kind === "move"
-    ? `Daily move ~${fmtTod(localTimeSeconds(iv.moveTs), false)}`
-    : `${iv.label}: ${fmtTod(iv.from, false)}–${fmtTod(iv.to, true)}`;
+  const labelWithVariant = appendVariantToLabel(iv.label, iv.game);
+  let base;
+  if (iv.kind === "move") {
+    base = `${labelWithVariant} ~${fmtTod(localTimeSeconds(iv.moveTs), false)}`;
+  } else {
+    base = iv.isPoint
+      ? `${labelWithVariant} ~${fmtTod(localTimeSeconds(iv.moveTs), false)}`
+      : `${labelWithVariant}: ${fmtTod(iv.from, false)}–${fmtTod(iv.to, true)}`;
+  }
   if (!iv.game) return base;
   const perspective = getGamePerspective(iv.game, username);
   if (!perspective.myColor) return base;
@@ -514,8 +669,21 @@ function buildMarkerDescription(iv, username) {
 }
 
 function getMarkerClassName(iv) {
+  if (iv.kind === "activity") {
+    return iv.activity && iv.activity.category === "puzzle"
+      ? "tod-activity tod-activity-puzzle"
+      : "tod-activity tod-activity-other";
+  }
   if (iv.kind === "move") {
-    return iv.game && isOngoingGame(iv.game) ? "tod-move tod-move-ongoing" : "tod-move";
+    const classes = ["tod-move"];
+    if (iv.isBot) classes.push("tod-move-bot");
+    if (iv.game && isOngoingGame(iv.game)) classes.push("tod-move-ongoing");
+    return classes.join(" ");
+  }
+  if (iv.kind === "bot") {
+    const classes = ["tod-block", "tod-block-bot"];
+    if (iv.game && isOngoingGame(iv.game)) classes.push("tod-block-ongoing");
+    return classes.join(" ");
   }
   const tc = String((iv.game && iv.game.time_class) || iv.label || "").toLowerCase();
   if (tc === "bullet" || tc === "blitz" || tc === "rapid") {
@@ -546,26 +714,60 @@ function attachTooltipEvents(target, tip, tipText) {
   });
 }
 
-// Memoized wrapper: renderChart and the holiday loader share one buildDayIntervals pass per games array.
-function getDayIntervals(games, username) {
-  if (dayIntervalsMemo && dayIntervalsMemo.games === games && dayIntervalsMemo.username === username) {
+// Memoized wrapper: renderChart and the holiday loader share one buildDayIntervals pass per inputs tuple.
+function getDayIntervals(games, username, activities, opts) {
+  const options = opts || {};
+  const actList = Array.isArray(activities) ? activities : null;
+  const includeBots = options.includeBots !== undefined ? Boolean(options.includeBots) : includeBotGames;
+  const includeActivities = options.includeActivities !== undefined ? Boolean(options.includeActivities) : includeOtherActivities;
+  const windowStartTs = options.windowStartTs !== undefined ? options.windowStartTs : null;
+
+  if (
+    dayIntervalsMemo &&
+    dayIntervalsMemo.games === games &&
+    dayIntervalsMemo.username === username &&
+    dayIntervalsMemo.activities === actList &&
+    dayIntervalsMemo.includeBots === includeBots &&
+    dayIntervalsMemo.includeActivities === includeActivities &&
+    dayIntervalsMemo.windowStartTs === windowStartTs
+  ) {
     return dayIntervalsMemo;
   }
-  const days = buildDayIntervals(games, username);
-  dayIntervalsMemo = { games, username, days, years: getYearsFromDayKeys(days.keys()) };
+  const days = buildDayIntervals(games, username, actList || [], {
+    includeBots,
+    includeActivities,
+    windowStartTs,
+  });
+  dayIntervalsMemo = {
+    games,
+    username,
+    activities: actList,
+    includeBots,
+    includeActivities,
+    windowStartTs,
+    days,
+    years: getYearsFromDayKeys(days.keys()),
+  };
   return dayIntervalsMemo;
 }
 
-function renderChart(games, username) {
+function renderChart(games, username, activities, opts) {
   const chart = el("todChart");
   const empty = el("tod-empty");
   const tip = el("todTooltip");
   hideTooltip(tip);
 
-  const { days, years } = getDayIntervals(games, username);
+  const { days, years } = getDayIntervals(games, username, activities, opts);
   if (days.size === 0) {
     chart.innerHTML = "";
     chart.style.display = "none";
+    const hasLoadedItems =
+      (Array.isArray(games) && games.length > 0) ||
+      (Array.isArray(activities) && activities.length > 0);
+    const filtersActive = !includeBotGames || !includeOtherActivities;
+    empty.textContent = hasLoadedItems && filtersActive
+      ? "All loaded games or activities are hidden by Settings filters."
+      : "No games or activities found in loaded archives or profile data.";
     empty.style.display = "";
     return;
   }
@@ -623,15 +825,45 @@ function renderChart(games, username) {
       attachTooltipEvents(label, tip, `${formattedDate}\nPublic holiday: ${holidayName}`);
     }
 
+    // Stagger overlapping activity markers into two vertical slots so co-located pills stay clickable.
+    const activitySlots = new Map();
+    const activityItems = intervals
+      .filter((iv) => iv.kind === "activity")
+      .sort((a, b) => a.from - b.from);
+    const overlapping = new Set();
+    for (let i = 0; i < activityItems.length; i++) {
+      for (let j = i + 1; j < activityItems.length; j++) {
+        if (Math.abs(activityItems[i].ts - activityItems[j].ts) < 900) {
+          overlapping.add(activityItems[i]);
+          overlapping.add(activityItems[j]);
+        }
+      }
+    }
+    let slotCursor = 0;
+    for (const item of activityItems) {
+      if (overlapping.has(item)) {
+        activitySlots.set(item, slotCursor % 2);
+        slotCursor++;
+      }
+    }
+
     const track = document.createElement("div");
     track.className = "tod-track";
     for (const iv of intervals) {
+      const isActivity = iv.kind === "activity";
       const ongoing = Boolean(iv.game && isOngoingGame(iv.game));
-      const reviewUrl = !ongoing && iv.game ? buildGameReviewUrl(iv.game, username) : null;
-      const externalUrl = ongoing && iv.game ? getGameUrl(iv.game) : null;
+      const reviewUrl = !isActivity && !ongoing && iv.game ? buildGameReviewUrl(iv.game, username) : null;
+      const externalUrl = isActivity
+        ? (iv.activity ? sanitizeChessComUrl(iv.activity.url) : null)
+        : (ongoing && iv.game ? getGameUrl(iv.game) : null);
       const linkUrl = reviewUrl || externalUrl;
       const b = document.createElement(linkUrl ? "a" : "div");
-      b.className = getMarkerClassName(iv);
+      const markerClasses = [getMarkerClassName(iv)];
+      if (isActivity) {
+        if (iv.to >= DAY_SECONDS) markerClasses.push("tod-activity-right");
+        if (activitySlots.has(iv)) markerClasses.push(`tod-activity-slot-${activitySlots.get(iv)}`);
+      }
+      b.className = markerClasses.join(" ");
       b.style.left = (iv.from / DAY_SECONDS * 100) + "%";
       b.style.width = ((iv.to - iv.from) / DAY_SECONDS * 100) + "%";
 
@@ -694,25 +926,32 @@ function setHolidayStatus(message, isError) {
   if (announce) announce.textContent = isSettingsDialogOpen() ? "" : (message || "");
 }
 
+function getActiveWindowOptions() {
+  return {
+    windowStartTs: getLoadedWindowStartTs(sessionArchives, sessionArchivesLoaded, sessionGames),
+  };
+}
+
 async function ensureHolidaysForActiveGames(opts) {
   const options = opts || {};
   const region = getHolidayRegion(selectedHolidayRegion);
   const generation = ++holidayGeneration;
   const gamesGeneration = sessionGeneration;
-  const hasGames = sessionGames.length > 0;
-  const canRender = () => gamesGeneration === sessionGeneration && sessionGames.length > 0;
+  const hasData = sessionGames.length > 0 || sessionActivities.length > 0;
+  const canRender = () =>
+    gamesGeneration === sessionGeneration && (sessionGames.length > 0 || sessionActivities.length > 0);
 
   if (!region) {
     updateHolidayLegend(null);
     setHolidayStatus("", false);
-    if (options.rerender && hasGames) {
-      renderChart(sessionGames, sessionUsername);
+    if (options.rerender && hasData) {
+      renderChart(sessionGames, sessionUsername, sessionActivities, getActiveWindowOptions());
     }
     return;
   }
 
-  const years = hasGames
-    ? getDayIntervals(sessionGames, sessionUsername).years
+  const years = hasData
+    ? getDayIntervals(sessionGames, sessionUsername, sessionActivities, getActiveWindowOptions()).years
     : [new Date().getFullYear()];
   const effectiveYears = years.length > 0 ? years : [new Date().getFullYear()];
   const missingYears = effectiveYears.filter((yr) => !getHolidayYearRecord(region.countryCode, yr));
@@ -728,7 +967,7 @@ async function ensureHolidaysForActiveGames(opts) {
     // Re-render right away so the previous region's highlights don't linger under the new legend
     // while the network request is in flight (only already-cached years of the new region show).
     if (options.rerender && canRender()) {
-      renderChart(sessionGames, sessionUsername);
+      renderChart(sessionGames, sessionUsername, sessionActivities, getActiveWindowOptions());
     }
   }
 
@@ -765,7 +1004,7 @@ async function ensureHolidaysForActiveGames(opts) {
   }
 
   if (canRender() && (options.rerender || missingYears.length > 0 || hadExpiredFallback)) {
-    renderChart(sessionGames, sessionUsername);
+    renderChart(sessionGames, sessionUsername, sessionActivities, getActiveWindowOptions());
   }
 }
 
@@ -852,6 +1091,62 @@ function isBackdropClick(dialog, e) {
   return e.clientX < rect.left || e.clientX > right || e.clientY < top || e.clientY > rect.bottom;
 }
 
+function saveBoolPreference(key, val) {
+  const storage = getSafeLocalStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(key, val ? "true" : "false");
+  } catch (_e) {
+    // Ignore storage write errors
+  }
+}
+
+function setActivitiesFilterStatus(message, isError) {
+  const node = el("activitiesFilterStatus");
+  if (node) setStatusMessage(node, message || "", isError);
+}
+
+async function lazyLoadSessionActivities() {
+  if (!sessionUsername || sessionActivitiesFetched) return;
+  const generation = sessionGeneration;
+  sessionActivitiesFetched = true;
+  setActivitiesFilterStatus("Loading puzzles & profile activities...", false);
+  const res = await loadPlayerActivities(fetch, sessionUsername);
+  if (generation !== sessionGeneration) return;
+  sessionActivities = res.activities || [];
+  sessionActivitiesError = !res.ok
+    ? (res.rateLimited ? "rate_limited" : "unavailable")
+    : res.partialFailure
+      ? "unavailable"
+      : null;
+  updateStatusText();
+  renderChart(sessionGames, sessionUsername, sessionActivities, getActiveWindowOptions());
+  const statusNode = el("status");
+  setActivitiesFilterStatus(statusNode ? statusNode.textContent : "", false);
+  if (selectedHolidayRegion) {
+    ensureHolidaysForActiveGames({ rerender: false });
+  }
+}
+
+function handleVisibilityToggleChange(toggledKey) {
+  if (toggledKey === "activities" && includeOtherActivities && sessionUsername && !sessionActivitiesFetched && sessionActivities.length === 0) {
+    lazyLoadSessionActivities();
+    return;
+  }
+  const hasData = sessionGames.length > 0 || sessionActivities.length > 0;
+  if (!hasData) {
+    setActivitiesFilterStatus("", false);
+    return;
+  }
+  updateStatusText();
+  renderChart(sessionGames, sessionUsername, sessionActivities, getActiveWindowOptions());
+  const statusNode = el("status");
+  setActivitiesFilterStatus(statusNode ? statusNode.textContent : "", false);
+  if (selectedHolidayRegion) {
+    ensureHolidaysForActiveGames({ rerender: false });
+  }
+}
+
 function initSettingsUI() {
   const select = el("holidayCountrySelect");
   if (select && typeof document.createElement === "function" && typeof select.appendChild === "function") {
@@ -875,6 +1170,12 @@ function initSettingsUI() {
       if (getHolidayRegion(saved)) {
         selectedHolidayRegion = saved;
       }
+      if (storage.getItem(INCLUDE_BOTS_STORAGE_KEY) === "false") {
+        includeBotGames = false;
+      }
+      if (storage.getItem(INCLUDE_ACTIVITIES_STORAGE_KEY) === "false") {
+        includeOtherActivities = false;
+      }
     } catch (_e) {
       // Ignore storage read errors
     }
@@ -884,6 +1185,26 @@ function initSettingsUI() {
     select.value = selectedHolidayRegion;
     select.addEventListener("change", () => {
       setHolidayRegion(select.value);
+    });
+  }
+
+  const botsCb = el("includeBotsCheckbox");
+  if (botsCb) {
+    botsCb.checked = includeBotGames;
+    botsCb.addEventListener("change", () => {
+      includeBotGames = Boolean(botsCb.checked);
+      saveBoolPreference(INCLUDE_BOTS_STORAGE_KEY, includeBotGames);
+      handleVisibilityToggleChange("bots");
+    });
+  }
+
+  const activitiesCb = el("includeActivitiesCheckbox");
+  if (activitiesCb) {
+    activitiesCb.checked = includeOtherActivities;
+    activitiesCb.addEventListener("change", () => {
+      includeOtherActivities = Boolean(activitiesCb.checked);
+      saveBoolPreference(INCLUDE_ACTIVITIES_STORAGE_KEY, includeOtherActivities);
+      handleVisibilityToggleChange("activities");
     });
   }
 
@@ -919,33 +1240,67 @@ function updateLoadMoreButton() {
 
 function updateStatusText() {
   const archiveWord = sessionArchivesLoaded === 1 ? "monthly archive" : "monthly archives";
-  const ongoingCount = sessionGames.filter((g) => isOngoingGame(g) && !isBotGame(g)).length;
-  const ongoingNote =
-    sessionOngoingError === "rate_limited"
-      ? " (ongoing daily games skipped: rate limited)"
-      : sessionOngoingError
-        ? " (ongoing daily games unavailable)"
-        : "";
+  const visibleGamesCount = includeBotGames
+    ? sessionGames.length
+    : sessionGames.filter((g) => !isBotGame(g)).length;
+  const hiddenBotsCount = sessionGames.length - visibleGamesCount;
+  const ongoingCount = sessionGames.filter(
+    (g) => isOngoingGame(g) && (includeBotGames || !isBotGame(g))
+  ).length;
+  const windowStartTs = getLoadedWindowStartTs(sessionArchives, sessionArchivesLoaded, sessionGames);
+  const visibleActivitiesCount = filterActivitiesForWindow(sessionActivities, windowStartTs).length;
+
+  const noteParts = [];
+  if (sessionOngoingError === "rate_limited") {
+    noteParts.push("ongoing daily games skipped: rate limited");
+  } else if (sessionOngoingError) {
+    noteParts.push("ongoing daily games unavailable");
+  }
+
+  if (includeOtherActivities && sessionActivitiesError && sessionOngoingError !== "rate_limited") {
+    const partialPrefix = sessionActivities.length > 0 ? "some " : "";
+    if (sessionActivitiesError === "rate_limited") {
+      noteParts.push(`${partialPrefix}profile activities skipped: rate limited`);
+    } else {
+      noteParts.push(`${partialPrefix}profile activities unavailable`);
+    }
+  }
+  const note = noteParts.length > 0 ? ` (${noteParts.join("; ")})` : "";
+  const hiddenNote = hiddenBotsCount > 0 ? ` (${hiddenBotsCount} bot hidden)` : "";
+  const actWord = visibleActivitiesCount === 1 ? "activity" : "activities";
+
+  if (visibleGamesCount === 0 && visibleActivitiesCount > 0) {
+    setStatusMessage(
+      el("status"),
+      `Loaded ${visibleActivitiesCount} Chess.com ${actWord}${hiddenNote}${note}.`,
+      false
+    );
+    return;
+  }
+
   if (ongoingCount > 0) {
     if (sessionArchivesLoaded > 0) {
+      const actPart = visibleActivitiesCount > 0 ? ` and ${visibleActivitiesCount} ${actWord}` : "";
       setStatusMessage(
         el("status"),
-        `Loaded ${sessionGames.length} games (${ongoingCount} ongoing daily) from ${sessionArchivesLoaded} ${archiveWord}${ongoingNote}.`,
+        `Loaded ${visibleGamesCount} games (${ongoingCount} ongoing daily)${actPart} from ${sessionArchivesLoaded} ${archiveWord}${hiddenNote}${note}.`,
         false
       );
     } else {
       const gameWord = ongoingCount === 1 ? "game" : "games";
+      const actPart = visibleActivitiesCount > 0 ? ` and ${visibleActivitiesCount} ${actWord}` : "";
       setStatusMessage(
         el("status"),
-        `Loaded ${ongoingCount} ongoing daily ${gameWord}.`,
+        `Loaded ${ongoingCount} ongoing daily ${gameWord}${actPart}${hiddenNote}${note}.`,
         false
       );
     }
     return;
   }
+  const actPart = visibleActivitiesCount > 0 ? ` and ${visibleActivitiesCount} ${actWord}` : "";
   setStatusMessage(
     el("status"),
-    `Loaded ${sessionGames.length} games from ${sessionArchivesLoaded} ${archiveWord}${ongoingNote}.`,
+    `Loaded ${visibleGamesCount} games${actPart} from ${sessionArchivesLoaded} ${archiveWord}${hiddenNote}${note}.`,
     false
   );
 }
@@ -957,6 +1312,7 @@ async function loadArchivesForUser(username) {
   if (loadBtn) loadBtn.disabled = true;
 
   setStatusMessage(el("status"), "Loading archives...", false);
+  setActivitiesFilterStatus("", false);
   el("todChart").innerHTML = "";
   el("todChart").style.display = "none";
   el("tod-empty").style.display = "none";
@@ -966,8 +1322,11 @@ async function loadArchivesForUser(username) {
 
   sessionArchives = null;
   sessionGames = [];
+  sessionActivities = [];
   sessionArchivesLoaded = 0;
   sessionOngoingError = null;
+  sessionActivitiesError = null;
+  sessionActivitiesFetched = false;
   sessionUsername = cleanUser;
 
   try {
@@ -1015,22 +1374,46 @@ async function loadArchivesForUser(username) {
       ongoingGames = ongoingRes.games;
     }
 
+    let activities = [];
+    let activitiesRes = null;
+    const anyRateLimited = rateLimited || Boolean(ongoingRes && ongoingRes.rateLimited);
+    if (!anyRateLimited && includeOtherActivities) {
+      setStatusMessage(el("status"), "Loading puzzles & profile activities...", false);
+      activitiesRes = await loadPlayerActivities(fetch, cleanUser);
+      if (generation !== sessionGeneration) return;
+      activities = activitiesRes.activities || [];
+      sessionActivitiesFetched = true;
+    }
+
     const mergedGames = mergeGamesWithOngoing(archiveGames, ongoingGames);
 
     if (rateLimited && mergedGames.length === 0) {
       throw new Error(formatChessApiError(429, cleanUser, "archives"));
     }
-    if (ongoingRes && !ongoingRes.ok && mergedGames.length === 0 && archivesLoaded === 0) {
+    if (ongoingRes && !ongoingRes.ok && mergedGames.length === 0 && archivesLoaded === 0 && activities.length === 0) {
       throw new Error(
         ongoingRes.status
           ? formatChessApiError(ongoingRes.status, cleanUser, "current games")
           : "Network error while loading ongoing daily games."
       );
     }
-    if ((!archives || archives.length === 0) && mergedGames.length === 0) {
+    if (activitiesRes && !activitiesRes.ok && mergedGames.length === 0 && archivesLoaded === 0 && activities.length === 0) {
+      throw new Error(
+        activitiesRes.status
+          ? formatChessApiError(activitiesRes.status, cleanUser, "profile activities")
+          : "Network error while loading profile activities."
+      );
+    }
+    if ((!archives || archives.length === 0) && mergedGames.length === 0 && activities.length === 0) {
       throw new Error("No archives found for user.");
     }
-    if (failedArchives && failedArchives.length > 0 && mergedGames.length === 0 && archivesLoaded === failedArchives.length) {
+    if (
+      failedArchives &&
+      failedArchives.length > 0 &&
+      mergedGames.length === 0 &&
+      activities.length === 0 &&
+      archivesLoaded === failedArchives.length
+    ) {
       const firstStatus = failedArchives[0].status;
       throw new Error(
         firstStatus
@@ -1041,15 +1424,25 @@ async function loadArchivesForUser(username) {
 
     sessionArchives = archives || [];
     sessionGames = mergedGames;
+    sessionActivities = activities;
     sessionArchivesLoaded = archivesLoaded;
     sessionOngoingError = rateLimited
       ? "rate_limited"
       : ongoingRes && !ongoingRes.ok
         ? (ongoingRes.rateLimited ? "rate_limited" : "unavailable")
         : null;
+    sessionActivitiesError = !includeOtherActivities
+      ? null
+      : anyRateLimited
+        ? "rate_limited"
+        : activitiesRes && !activitiesRes.ok
+          ? (activitiesRes.rateLimited ? "rate_limited" : "unavailable")
+          : activitiesRes && activitiesRes.partialFailure
+            ? "unavailable"
+            : null;
     updateStatusText();
     updateLoadMoreButton();
-    renderChart(sessionGames, cleanUser);
+    renderChart(sessionGames, cleanUser, sessionActivities, getActiveWindowOptions());
     if (loadBtn) loadBtn.disabled = false;
     if (selectedHolidayRegion) {
       await ensureHolidaysForActiveGames({ rerender: false });
@@ -1084,7 +1477,7 @@ async function loadAdditionalDays() {
     sessionArchivesLoaded++;
     updateStatusText();
     updateLoadMoreButton();
-    renderChart(sessionGames, sessionUsername);
+    renderChart(sessionGames, sessionUsername, sessionActivities, getActiveWindowOptions());
     if (selectedHolidayRegion) {
       await ensureHolidaysForActiveGames({ rerender: false });
     }

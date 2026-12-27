@@ -21,9 +21,10 @@ The app provides three linked views that share the loaded username (`?user=<user
    - Click any finished game bar to open its move-by-move review in `index.html` (or `Shift+click` to open on Chess.com); click an ongoing game bar to open it directly on Chess.com.
 
 3. **Time of Day (`time_of_day.html`)**
-   - Plots a 24-hour local wall-clock timeline per calendar day (handling midnight crossings and daylight-saving transitions), distinguishing bullet, blitz, and rapid live game spans from reconstructed move timestamps in finished and ongoing daily games.
-   - Visually differentiates weekdays, weekends, and optional public holidays (configurable via a Settings dialog covering major countries and regions, including Swiss Canton Zurich).
-   - Keyboard-accessible markers with tooltips, one-click navigation into the Move-Time Visualizer for finished games, and direct Chess.com links for ongoing daily games.
+   - Plots a 24-hour local wall-clock timeline per calendar day (handling midnight crossings and daylight-saving transitions), distinguishing bullet, blitz, rapid, and bot/coach live game spans, variant labels (e.g. Chess960), reconstructed move timestamps in finished and ongoing daily games, and dated Chess.com activities (puzzle/tactics and lesson rating milestones, club joins, account join date, and last-online time).
+   - Visually differentiates weekdays, weekends, and optional public holidays (configurable via a Settings dialog covering major countries and regions, including Swiss Canton Zurich), with Settings toggles to show/hide bot & coach games and puzzles/other activities.
+   - Keyboard-accessible markers with tooltips, one-click navigation into the Move-Time Visualizer for finished games, and direct Chess.com links for ongoing daily games and profile/stats/club activities.
+   - Note: Chess.com's public read-only API does not expose individual puzzle solves, Puzzle Rush run timestamps, or unsaved Play-vs-Bot games; only archived bot/coach games and dated stats/profile/club milestones are plotted.
 
 ## Keyboard Shortcuts (`index.html`)
 
