@@ -680,6 +680,250 @@ function computeGameTimeStats(flatMoves, opts) {
   };
 }
 
+// Return the low-clock time-trouble threshold in seconds (10s for bullet, 30s otherwise).
+function getTroubleThresholdSec(gameOrTimeClass) {
+  const timeClass = typeof gameOrTimeClass === "string"
+    ? gameOrTimeClass
+    : (gameOrTimeClass && gameOrTimeClass.time_class);
+  return timeClass === "bullet" ? 10 : 30;
+}
+
+// Build dual-clock burn curves, gap-safe segments, sawtooth-free time-lead bands,
+// trouble threshold visibility, and longest-think markers for a game's flatMoves.
+function buildClockCurveData(flatMoves, initialTimeSec, opts) {
+  const options = opts || {};
+  const userColor = options.userColor === "b" ? "b" : "w";
+  const oppColor = userColor === "w" ? "b" : "w";
+  const isDaily = Boolean(options.isDaily);
+  const troubleThresholdSec = Number.isFinite(options.troubleThresholdSec)
+    ? options.troubleThresholdSec
+    : 30;
+
+  if (isDaily || !Array.isArray(flatMoves) || flatMoves.length === 0) {
+    return null;
+  }
+
+  let finiteClkCount = 0;
+  for (const mv of flatMoves) {
+    if (mv && Number.isFinite(mv.clkAfter)) {
+      finiteClkCount++;
+    }
+  }
+  if (finiteClkCount < 2) {
+    return null;
+  }
+
+  const totalPlies = flatMoves.length;
+  const initClk = Number.isFinite(initialTimeSec) ? initialTimeSec : null;
+  let clockW = initClk;
+  let clockB = initClk;
+
+  const states = [];
+  const initUserSec = userColor === "w" ? clockW : clockB;
+  const initOppSec = oppColor === "w" ? clockW : clockB;
+  states.push({
+    stateIndex: 0,
+    moveIndex: -1,
+    w: clockW,
+    b: clockB,
+    userSec: initUserSec,
+    oppSec: initOppSec,
+    leadSec: (Number.isFinite(initUserSec) && Number.isFinite(initOppSec))
+      ? initUserSec - initOppSec
+      : null,
+    colorMoved: null,
+    san: null,
+    moveNumber: 0,
+    duration: null,
+  });
+
+  let yMax = Math.max(initClk != null ? initClk : 0, 1);
+
+  for (let i = 0; i < totalPlies; i++) {
+    const mv = flatMoves[i];
+    const clkAfter = mv && Number.isFinite(mv.clkAfter) ? mv.clkAfter : null;
+    if (clkAfter != null && clkAfter > yMax) {
+      yMax = clkAfter;
+    }
+    if (mv && mv.color === "w") {
+      clockW = clkAfter;
+    } else if (mv && mv.color === "b") {
+      clockB = clkAfter;
+    }
+    const userSec = userColor === "w" ? clockW : clockB;
+    const oppSec = oppColor === "w" ? clockW : clockB;
+    states.push({
+      stateIndex: i + 1,
+      moveIndex: i,
+      w: clockW,
+      b: clockB,
+      userSec,
+      oppSec,
+      leadSec: (Number.isFinite(userSec) && Number.isFinite(oppSec))
+        ? userSec - oppSec
+        : null,
+      colorMoved: mv ? (mv.color || null) : null,
+      san: mv ? (mv.san || null) : null,
+      moveNumber: mv && mv.moveNumber ? mv.moveNumber : Math.floor(i / 2) + 1,
+      duration: mv && Number.isFinite(mv.duration) ? mv.duration : null,
+    });
+  }
+
+  // Gap-safe polyline segments for user and opponent clocks.
+  const userSegments = [];
+  const oppSegments = [];
+  let curUserSeg = [];
+  let curOppSeg = [];
+
+  for (const st of states) {
+    if (Number.isFinite(st.userSec)) {
+      curUserSeg.push({ stateIndex: st.stateIndex, sec: st.userSec });
+    } else if (curUserSeg.length > 0) {
+      userSegments.push(curUserSeg);
+      curUserSeg = [];
+    }
+
+    if (Number.isFinite(st.oppSec)) {
+      curOppSeg.push({ stateIndex: st.stateIndex, sec: st.oppSec });
+    } else if (curOppSeg.length > 0) {
+      oppSegments.push(curOppSeg);
+      curOppSeg = [];
+    }
+  }
+  if (curUserSeg.length > 0) userSegments.push(curUserSeg);
+  if (curOppSeg.length > 0) oppSegments.push(curOppSeg);
+
+  // Sawtooth-free time-lead polygons sampled at full-move pairs (plus s=0 and final white ply if needed).
+  const leadRuns = [];
+  let curRun = [];
+  for (let s = 0; s < states.length; s++) {
+    const st = states[s];
+    const isSamplePoint =
+      s === 0 ||
+      st.colorMoved === "b" ||
+      (s === totalPlies && st.colorMoved === "w");
+    if (!isSamplePoint) continue;
+
+    if (Number.isFinite(st.userSec) && Number.isFinite(st.oppSec)) {
+      curRun.push({
+        stateIndex: st.stateIndex,
+        userSec: st.userSec,
+        oppSec: st.oppSec,
+        leadSec: st.leadSec,
+      });
+    } else if (curRun.length > 0) {
+      leadRuns.push(curRun);
+      curRun = [];
+    }
+  }
+  if (curRun.length > 0) leadRuns.push(curRun);
+
+  const leadBands = [];
+  for (const run of leadRuns) {
+    if (run.length < 2) continue;
+    let activeBand = null;
+
+    const pushSeg = (kind, a, b) => {
+      if (activeBand && activeBand.kind === kind) {
+        activeBand.points.push({ stateIndex: b.stateIndex, userSec: b.userSec, oppSec: b.oppSec });
+      } else {
+        if (activeBand && activeBand.points.length >= 2) {
+          leadBands.push(activeBand);
+        }
+        activeBand = {
+          kind,
+          points: [
+            { stateIndex: a.stateIndex, userSec: a.userSec, oppSec: a.oppSec },
+            { stateIndex: b.stateIndex, userSec: b.userSec, oppSec: b.oppSec },
+          ],
+        };
+      }
+    };
+
+    const closeBand = () => {
+      if (activeBand && activeBand.points.length >= 2) {
+        leadBands.push(activeBand);
+      }
+      activeBand = null;
+    };
+
+    for (let i = 0; i < run.length - 1; i++) {
+      const p0 = run[i];
+      const p1 = run[i + 1];
+      if ((p0.leadSec > 0 && p1.leadSec < 0) || (p0.leadSec < 0 && p1.leadSec > 0)) {
+        const t = p0.leadSec / (p0.leadSec - p1.leadSec);
+        const sCross = p0.stateIndex + t * (p1.stateIndex - p0.stateIndex);
+        const secCross = p0.userSec + t * (p1.userSec - p0.userSec);
+        const cross = { stateIndex: sCross, userSec: secCross, oppSec: secCross };
+        pushSeg(p0.leadSec > 0 ? "ahead" : "behind", p0, cross);
+        closeBand();
+        pushSeg(p1.leadSec > 0 ? "ahead" : "behind", cross, p1);
+      } else if (p0.leadSec === 0 && p1.leadSec === 0) {
+        closeBand();
+      } else {
+        const kind = (p0.leadSec > 0 || p1.leadSec > 0) ? "ahead" : "behind";
+        pushSeg(kind, p0, p1);
+        if (p1.leadSec === 0) {
+          closeBand();
+        }
+      }
+    }
+    closeBand();
+  }
+
+  const ratio = troubleThresholdSec / yMax;
+  const showTroubleLine =
+    Number.isFinite(troubleThresholdSec) &&
+    troubleThresholdSec > 0 &&
+    ratio >= 0.04 &&
+    ratio <= 0.35;
+
+  let longestUser = null;
+  let longestOpp = null;
+  for (let s = 1; s < states.length; s++) {
+    const st = states[s];
+    if (!Number.isFinite(st.duration) || st.duration <= 0) continue;
+    if (st.colorMoved === userColor && Number.isFinite(st.userSec)) {
+      if (!longestUser || st.duration > longestUser.duration) {
+        longestUser = {
+          stateIndex: st.stateIndex,
+          moveIndex: st.moveIndex,
+          sec: st.userSec,
+          duration: st.duration,
+          san: st.san,
+          moveNumber: st.moveNumber,
+          color: st.colorMoved,
+        };
+      }
+    } else if (st.colorMoved === oppColor && Number.isFinite(st.oppSec)) {
+      if (!longestOpp || st.duration > longestOpp.duration) {
+        longestOpp = {
+          stateIndex: st.stateIndex,
+          moveIndex: st.moveIndex,
+          sec: st.oppSec,
+          duration: st.duration,
+          san: st.san,
+          moveNumber: st.moveNumber,
+          color: st.colorMoved,
+        };
+      }
+    }
+  }
+
+  return {
+    totalPlies,
+    userSegments,
+    oppSegments,
+    leadBands,
+    yMax,
+    troubleThresholdSec,
+    showTroubleLine,
+    longestUser,
+    longestOpp,
+    states,
+  };
+}
+
 // Map a move duration to a percentage width for the timeline bar.
 function durationToBarPercent(duration, maxDuration, opts) {
   const options = opts || {};
@@ -1223,6 +1467,8 @@ if (typeof module !== "undefined" && module.exports) {
     parseMovesWithClocks,
     computeDurations,
     computeGameTimeStats,
+    getTroubleThresholdSec,
+    buildClockCurveData,
     durationToBarPercent,
     loadRecentGamesFromArchives,
     loadOngoingDailyGames,

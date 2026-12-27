@@ -14,6 +14,8 @@ const {
   precomputeGamePositions,
   isTextEditableTarget,
   isShowAfterMoveEnabled,
+  getSelectedCurveStateIndex,
+  curveStateIndexToMoveIndex,
 } = require("./app.js");
 
 const repoRoot = __dirname;
@@ -93,7 +95,13 @@ describe("DOM reference & HTML security/navigation regression checks", () => {
     expect(stageHtml).toContain('id="movesList"');
     expect(stageHtml).toContain('id="prevMoveBtn"');
     expect(stageHtml).toContain('id="nextMoveBtn"');
+    expect(stageHtml).not.toContain('id="clockCurveCard"');
     expect(stageHtml).not.toContain('id="gameStatsCard"');
+
+    const curvePos = indexHtml.indexOf('id="clockCurveCard"');
+    const statsPos = indexHtml.indexOf('id="gameStatsCard"');
+    expect(curvePos).toBeGreaterThan(-1);
+    expect(statsPos).toBeGreaterThan(curvePos);
   });
 });
 
@@ -602,3 +610,258 @@ describe("app.js precomputeGamePositions, input checks, and session error handli
     expect(scrollTo).not.toHaveBeenCalled();
   });
 });
+
+describe("clock curve state mapping and interactive controller integration", () => {
+  test("getSelectedCurveStateIndex and curveStateIndexToMoveIndex map pre-move and post-move boundaries accurately", () => {
+    const N = 4;
+    // Pre-move mode (showAfter = false): moveIdx in [0..N] <-> stateIdx in [0..N]
+    expect(getSelectedCurveStateIndex(-1, N, false)).toBe(0);
+    expect(getSelectedCurveStateIndex(0, N, false)).toBe(0);
+    expect(getSelectedCurveStateIndex(2, N, false)).toBe(2);
+    expect(getSelectedCurveStateIndex(3, N, false)).toBe(3);
+    expect(getSelectedCurveStateIndex(4, N, false)).toBe(4);
+    expect(getSelectedCurveStateIndex(10, N, false)).toBe(4);
+
+    expect(curveStateIndexToMoveIndex(0, N, false)).toBe(0);
+    expect(curveStateIndexToMoveIndex(2, N, false)).toBe(2);
+    expect(curveStateIndexToMoveIndex(4, N, false)).toBe(4);
+    expect(curveStateIndexToMoveIndex(-2, N, false)).toBe(0);
+    expect(curveStateIndexToMoveIndex(9, N, false)).toBe(4);
+
+    // Post-move mode (showAfter = true): moveIdx in [-1..N-1] <-> stateIdx in [0..N]
+    expect(getSelectedCurveStateIndex(-1, N, true)).toBe(0);
+    expect(getSelectedCurveStateIndex(0, N, true)).toBe(1);
+    expect(getSelectedCurveStateIndex(2, N, true)).toBe(3);
+    expect(getSelectedCurveStateIndex(3, N, true)).toBe(4);
+    expect(getSelectedCurveStateIndex(4, N, true)).toBe(4);
+
+    expect(curveStateIndexToMoveIndex(0, N, true)).toBe(-1);
+    expect(curveStateIndexToMoveIndex(1, N, true)).toBe(0);
+    expect(curveStateIndexToMoveIndex(3, N, true)).toBe(2);
+    expect(curveStateIndexToMoveIndex(4, N, true)).toBe(3);
+    expect(curveStateIndexToMoveIndex(9, N, true)).toBe(3);
+
+    // Empty move list
+    expect(getSelectedCurveStateIndex(0, 0, false)).toBe(0);
+    expect(curveStateIndexToMoveIndex(0, 0, true)).toBe(-1);
+  });
+
+  test("renders SVG clock curve for blitz game, syncs playhead on step/toggle/click, and hides for daily game", async () => {
+    function makeNode(tag) {
+      const listeners = {};
+      return {
+        tag,
+        children: [],
+        style: {},
+        dataset: {},
+        attributes: {},
+        value: "",
+        checked: false,
+        disabled: false,
+        textContent: "",
+        _rect: { left: 0, top: 0, right: 600, bottom: 120, width: 600, height: 120 },
+        _innerHTML: "",
+        get innerHTML() {
+          return this._innerHTML;
+        },
+        set innerHTML(v) {
+          this._innerHTML = v;
+          if (!v) this.children = [];
+        },
+        classList: {
+          classes: new Set(),
+          add(...cls) {
+            cls.forEach((c) => this.classes.add(c));
+          },
+          remove(...cls) {
+            cls.forEach((c) => this.classes.delete(c));
+          },
+          toggle(c, force) {
+            if (force === undefined ? !this.classes.has(c) : force) this.classes.add(c);
+            else this.classes.delete(c);
+          },
+        },
+        appendChild(c) {
+          if (c && c.isFragment) {
+            this.children.push(...c.children);
+          } else {
+            this.children.push(c);
+          }
+        },
+        setAttribute(k, v) {
+          this.attributes[k] = v;
+        },
+        removeAttribute(k) {
+          delete this.attributes[k];
+        },
+        addEventListener(type, fn) {
+          (listeners[type] ||= []).push(fn);
+        },
+        removeEventListener(type, fn) {
+          if (!listeners[type]) return;
+          listeners[type] = listeners[type].filter((f) => f !== fn);
+        },
+        trigger(type, ev = {}) {
+          (listeners[type] || []).forEach((fn) => fn(ev));
+        },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        getBoundingClientRect() {
+          return this._rect;
+        },
+        focus: jest.fn(),
+      };
+    }
+
+    const elements = {};
+    const el = (id) => (elements[id] ||= makeNode(id === "gamesSelect" ? "select" : "div"));
+    el("showAfterMoveCheckbox").checked = false;
+    el("timeClassFilter").value = "all";
+
+    const docListeners = {};
+    const scrollTo = jest.fn();
+    const utilsSource = fs.readFileSync(path.join(repoRoot, "utils.js"), "utf8");
+    const boardSource = fs.readFileSync(path.join(repoRoot, "board.js"), "utf8");
+
+    const context = vm.createContext({
+      Chess,
+      fetch: jest.fn(async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ archives: ["https://api.chess.com/pub/player/alice/games/2026/08"] }),
+      })),
+      document: {
+        getElementById: el,
+        createElement: makeNode,
+        createElementNS: (_ns, tag) => makeNode(tag),
+        createDocumentFragment: () => ({
+          isFragment: true,
+          children: [],
+          appendChild(c) {
+            this.children.push(c);
+          },
+        }),
+        querySelectorAll: () => [],
+        addEventListener(type, fn) {
+          (docListeners[type] ||= []).push(fn);
+        },
+        removeEventListener(type, fn) {
+          if (!docListeners[type]) return;
+          docListeners[type] = docListeners[type].filter((f) => f !== fn);
+        },
+      },
+      window: {
+        innerWidth: 390,
+        innerHeight: 720,
+        scrollY: 0,
+        scrollTo,
+        location: { pathname: "/index.html", search: "?user=alice", hash: "" },
+        history: { replaceState: jest.fn() },
+      },
+      URLSearchParams,
+      URL,
+      console,
+    });
+
+    vm.runInContext(utilsSource, context);
+    vm.runInContext(boardSource, context);
+    context.el = el;
+    context.createCachedArchiveFetch = (fn) => fn;
+    context.ensureCurrentMonthArchive = (a) => a;
+    context.loadRecentGamesFromArchives = jest.fn(async () => ({
+      games: [
+        {
+          time_class: "blitz",
+          end_time: 1700000100,
+          url: "https://www.chess.com/game/live/333",
+          white: { username: "alice", rating: 1550, result: "win" },
+          black: { username: "bob", rating: 1540, result: "resigned" },
+          pgn: '[TimeControl "180"]\n\n1. e4 {[%clk 0:02:55]} e5 {[%clk 0:02:50]} 2. Nf3 {[%clk 0:02:40]} Nc6 {[%clk 0:02:30]} 1-0',
+        },
+        {
+          time_class: "daily",
+          end_time: 1700000000,
+          url: "https://www.chess.com/game/daily/444",
+          white: { username: "alice", rating: 1550, result: "win" },
+          black: { username: "carol", rating: 1520, result: "resigned" },
+          pgn: '[TimeControl "1/259200"]\n\n1. d4 {[%clk 71:50:00]} d5 {[%clk 71:40:00]} 1-0',
+        },
+      ],
+      archivesLoaded: 1,
+      droppedLatestArchive: false,
+      failedArchives: [],
+      rateLimited: false,
+    }));
+
+    vm.runInContext(appJs, context);
+    await new Promise((r) => setTimeout(r, 20));
+
+    const curveCard = el("clockCurveCard");
+    expect(curveCard.style.display).not.toBe("none");
+
+    function findAll(node, pred, out = []) {
+      if (!node) return out;
+      if (pred(node)) out.push(node);
+      (node.children || []).forEach((c) => findAll(c, pred, out));
+      return out;
+    }
+
+    const svgs = findAll(curveCard, (n) => n.tag === "svg");
+    expect(svgs).toHaveLength(1);
+    const svg = svgs[0];
+    expect(svg.attributes.role).toBe("slider");
+    expect(svg.attributes["aria-valuemax"]).toBe("4");
+
+    const playhead = findAll(svg, (n) => n.attributes.class === "clock-curve-playhead")[0];
+    const readout = findAll(curveCard, (n) => n.className === "clock-curve-readout")[0];
+    expect(playhead).toBeDefined();
+    expect(readout).toBeDefined();
+
+    // Initial pre-move mode at move 0 -> state 0 ("Start")
+    expect(svg.attributes["aria-valuenow"]).toBe("0");
+    expect(playhead.attributes.x1).toBe("42.00");
+    expect(readout.textContent).toContain("Start — You 3:00 · Opp 3:00");
+
+    // Step forward twice -> selectedMoveIndex = 2, state = 2 ("After 1… e5")
+    el("nextMoveBtn").trigger("click");
+    el("nextMoveBtn").trigger("click");
+    expect(vm.runInContext("selectedMoveIndex", context)).toBe(2);
+    expect(svg.attributes["aria-valuenow"]).toBe("2");
+    expect(Number(playhead.attributes.x1)).toBeCloseTo(315, 2);
+    expect(readout.textContent).toContain("After 1… e5");
+
+    // Toggle showAfterMoveCheckbox ON -> selectedMoveIndex stays 2, state becomes 3 ("After 2. Nf3")
+    el("showAfterMoveCheckbox").checked = true;
+    el("showAfterMoveCheckbox").trigger("change");
+    expect(svg.attributes["aria-valuenow"]).toBe("3");
+    expect(readout.textContent).toContain("After 2. Nf3");
+
+    // Clicking SVG at plot.right (x = 588 on 600px viewBox) jumps to state 4 -> selectedMoveIndex 3 in post-move mode
+    scrollTo.mockClear();
+    svg.trigger("click", { clientX: 588 });
+    expect(vm.runInContext("selectedMoveIndex", context)).toBe(3);
+    expect(svg.attributes["aria-valuenow"]).toBe("4");
+    expect(scrollTo).not.toHaveBeenCalled();
+
+    // Toggle back to pre-move mode and click plot.left (x = 42) -> state 0 -> selectedMoveIndex 0
+    el("showAfterMoveCheckbox").checked = false;
+    el("showAfterMoveCheckbox").trigger("change");
+    svg.trigger("click", { clientX: 42 });
+    expect(vm.runInContext("selectedMoveIndex", context)).toBe(0);
+    expect(svg.attributes["aria-valuenow"]).toBe("0");
+
+    // Mouse drag scrub across SVG updates selectedMoveIndex and cleans up on pointerup
+    svg.trigger("pointerdown", { pointerType: "mouse", button: 0, pointerId: 1, clientX: 42 });
+    expect((docListeners.pointermove || []).length).toBe(1);
+    (docListeners.pointermove || []).forEach((fn) => fn({ pointerId: 1, clientX: 588 }));
+    expect(vm.runInContext("selectedMoveIndex", context)).toBe(4);
+    (docListeners.pointerup || []).forEach((fn) => fn({ pointerId: 1 }));
+    expect((docListeners.pointermove || []).length).toBe(0);
+
+    // Selecting the daily game hides #clockCurveCard
+    el("gamesSelect").value = "1";
+    el("gamesSelect").trigger("change");
+    expect(curveCard.style.display).toBe("none");
+  });
+});
+

@@ -1254,4 +1254,180 @@ describe("ongoing daily game helpers", () => {
   });
 });
 
+describe("getTroubleThresholdSec and buildClockCurveData", () => {
+  const { getTroubleThresholdSec, buildClockCurveData } = require("./utils.js");
+
+  test("getTroubleThresholdSec returns 10 for bullet and 30 otherwise", () => {
+    expect(getTroubleThresholdSec("bullet")).toBe(10);
+    expect(getTroubleThresholdSec({ time_class: "bullet" })).toBe(10);
+    expect(getTroubleThresholdSec("blitz")).toBe(30);
+    expect(getTroubleThresholdSec("rapid")).toBe(30);
+    expect(getTroubleThresholdSec({ time_class: "daily" })).toBe(30);
+    expect(getTroubleThresholdSec(null)).toBe(30);
+  });
+
+  test("buildClockCurveData returns null for daily games, empty lists, or fewer than 2 finite clocks", () => {
+    const sample = [
+      { index: 0, ply: 1, moveNumber: 1, color: "w", san: "e4", clkAfter: 178, duration: 2 },
+      { index: 1, ply: 2, moveNumber: 1, color: "b", san: "e5", clkAfter: 176, duration: 4 },
+    ];
+    expect(buildClockCurveData(sample, 180, { isDaily: true })).toBeNull();
+    expect(buildClockCurveData(null, 180)).toBeNull();
+    expect(buildClockCurveData([], 180)).toBeNull();
+    expect(buildClockCurveData([sample[0]], 180)).toBeNull();
+    expect(
+      buildClockCurveData(
+        [
+          { index: 0, ply: 1, moveNumber: 1, color: "w", san: "e4", clkAfter: 178, duration: 2 },
+          { index: 1, ply: 2, moveNumber: 1, color: "b", san: "e5", clkAfter: null, duration: null },
+        ],
+        180
+      )
+    ).toBeNull();
+  });
+
+  test("buildClockCurveData builds canonical states, userColor perspective, and increment yMax", () => {
+    const flatMoves = [
+      { index: 0, ply: 1, moveNumber: 1, color: "w", san: "e4", clkAfter: 184, duration: 1 },
+      { index: 1, ply: 2, moveNumber: 1, color: "b", san: "e5", clkAfter: 175, duration: 10 },
+      { index: 2, ply: 3, moveNumber: 2, color: "w", san: "Nf3", clkAfter: 188, duration: 1 },
+    ];
+    const curve = buildClockCurveData(flatMoves, 180, {
+      userColor: "b",
+      troubleThresholdSec: 30,
+    });
+
+    expect(curve).not.toBeNull();
+    expect(curve.totalPlies).toBe(3);
+    expect(curve.yMax).toBe(188);
+    expect(curve.states).toHaveLength(4);
+    expect(curve.states[0]).toMatchObject({
+      stateIndex: 0,
+      moveIndex: -1,
+      w: 180,
+      b: 180,
+      userSec: 180,
+      oppSec: 180,
+      leadSec: 0,
+      colorMoved: null,
+    });
+    expect(curve.states[1]).toMatchObject({
+      stateIndex: 1,
+      moveIndex: 0,
+      w: 184,
+      b: 180,
+      userSec: 180,
+      oppSec: 184,
+      leadSec: -4,
+      colorMoved: "w",
+      san: "e4",
+    });
+    expect(curve.states[3]).toMatchObject({
+      stateIndex: 3,
+      moveIndex: 2,
+      w: 188,
+      b: 175,
+      userSec: 175,
+      oppSec: 188,
+      leadSec: -13,
+      colorMoved: "w",
+      san: "Nf3",
+    });
+    expect(curve.longestUser).toEqual({
+      stateIndex: 2,
+      moveIndex: 1,
+      sec: 175,
+      duration: 10,
+      san: "e5",
+      moveNumber: 1,
+      color: "b",
+    });
+    expect(curve.longestOpp).toEqual({
+      stateIndex: 1,
+      moveIndex: 0,
+      sec: 184,
+      duration: 1,
+      san: "e4",
+      moveNumber: 1,
+      color: "w",
+    });
+  });
+
+  test("buildClockCurveData splits polyline segments on null clocks without bridging gaps", () => {
+    const flatMoves = [
+      { index: 0, ply: 1, moveNumber: 1, color: "w", san: "e4", clkAfter: 170, duration: 10 },
+      { index: 1, ply: 2, moveNumber: 1, color: "b", san: "e5", clkAfter: 175, duration: 5 },
+      { index: 2, ply: 3, moveNumber: 2, color: "w", san: "Nf3", clkAfter: null, duration: null },
+      { index: 3, ply: 4, moveNumber: 2, color: "b", san: "Nc6", clkAfter: 165, duration: 10 },
+      { index: 4, ply: 5, moveNumber: 3, color: "w", san: "Bb5", clkAfter: 150, duration: null },
+    ];
+    const curve = buildClockCurveData(flatMoves, 180, { userColor: "w" });
+
+    // White clock is null at state 3 (after move 2) and state 4 (still null), then finite at state 5
+    expect(curve.userSegments).toHaveLength(2);
+    expect(curve.userSegments[0].map((p) => p.stateIndex)).toEqual([0, 1, 2]);
+    expect(curve.userSegments[1].map((p) => p.stateIndex)).toEqual([5]);
+
+    // Black clock has no missing annotations -> single contiguous segment 0..5
+    expect(curve.oppSegments).toHaveLength(1);
+    expect(curve.oppSegments[0].map((p) => p.stateIndex)).toEqual([0, 1, 2, 3, 4, 5]);
+  });
+
+  test("buildClockCurveData builds sawtooth-free leadBands with exact crossing interpolation", () => {
+    const flatMoves = [
+      // Full move 1: White ends at 170, Black ends at 160 -> lead = +10 (ahead)
+      { index: 0, ply: 1, moveNumber: 1, color: "w", san: "e4", clkAfter: 170, duration: 10 },
+      { index: 1, ply: 2, moveNumber: 1, color: "b", san: "e5", clkAfter: 160, duration: 20 },
+      // Full move 2: White ends at 130, Black ends at 150 -> lead = -20 (behind)
+      // Crossing between s=2 (lead +10) and s=4 (lead -20): t = 10 / 30 = 1/3 -> sCross = 2 + 2/3, secCross = 170 + (1/3)*(-40) = 156.6667
+      { index: 2, ply: 3, moveNumber: 2, color: "w", san: "Nf3", clkAfter: 130, duration: 40 },
+      { index: 3, ply: 4, moveNumber: 2, color: "b", san: "Nc6", clkAfter: 150, duration: 10 },
+      // Odd final white move 3: White ends at 160? (e.g. increment), Black still 150 -> lead = +10 (ahead)
+      // Crossing between s=4 (lead -20) and s=5 (lead +10): t = 20 / 30 = 2/3 -> sCross = 4 + 2/3, secCross = 150
+      { index: 4, ply: 5, moveNumber: 3, color: "w", san: "Bb5", clkAfter: 160, duration: 1 },
+    ];
+    const curve = buildClockCurveData(flatMoves, 180, { userColor: "w" });
+
+    expect(curve.leadBands).toHaveLength(3);
+    expect(curve.leadBands[0].kind).toBe("ahead");
+    expect(curve.leadBands[0].points[0]).toEqual({ stateIndex: 0, userSec: 180, oppSec: 180 });
+    expect(curve.leadBands[0].points[1]).toEqual({ stateIndex: 2, userSec: 170, oppSec: 160 });
+    const cross1 = curve.leadBands[0].points[2];
+    expect(cross1.stateIndex).toBeCloseTo(2 + 2 / 3, 5);
+    expect(cross1.userSec).toBeCloseTo(170 - 40 / 3, 5);
+    expect(cross1.oppSec).toBeCloseTo(170 - 40 / 3, 5);
+
+    expect(curve.leadBands[1].kind).toBe("behind");
+    expect(curve.leadBands[1].points[0].stateIndex).toBeCloseTo(2 + 2 / 3, 5);
+    expect(curve.leadBands[1].points[1]).toEqual({ stateIndex: 4, userSec: 130, oppSec: 150 });
+    const cross2 = curve.leadBands[1].points[2];
+    expect(cross2.stateIndex).toBeCloseTo(4 + 2 / 3, 5);
+    expect(cross2.userSec).toBeCloseTo(150, 5);
+    expect(cross2.oppSec).toBeCloseTo(150, 5);
+
+    expect(curve.leadBands[2].kind).toBe("ahead");
+    expect(curve.leadBands[2].points[0].stateIndex).toBeCloseTo(4 + 2 / 3, 5);
+    expect(curve.leadBands[2].points[1]).toEqual({ stateIndex: 5, userSec: 160, oppSec: 150 });
+  });
+
+  test("buildClockCurveData enforces showTroubleLine ratio bounds [0.04, 0.35]", () => {
+    const moves = [
+      { index: 0, ply: 1, moveNumber: 1, color: "w", san: "e4", clkAfter: 170, duration: 10 },
+      { index: 1, ply: 2, moveNumber: 1, color: "b", san: "e5", clkAfter: 170, duration: 10 },
+    ];
+    const shortMoves = [
+      { index: 0, ply: 1, moveNumber: 1, color: "w", san: "e4", clkAfter: 50, duration: 10 },
+      { index: 1, ply: 2, moveNumber: 1, color: "b", san: "e5", clkAfter: 50, duration: 10 },
+    ];
+    // 30 / 180 = 0.1667 -> visible
+    expect(buildClockCurveData(moves, 180, { troubleThresholdSec: 30 }).showTroubleLine).toBe(true);
+    // 30 / 900 = 0.0333 < 0.04 -> hidden
+    expect(buildClockCurveData(moves, 900, { troubleThresholdSec: 30 }).showTroubleLine).toBe(false);
+    // 30 / 60 = 0.5 > 0.35 -> hidden
+    expect(buildClockCurveData(shortMoves, 60, { troubleThresholdSec: 30 }).showTroubleLine).toBe(false);
+    // 10 / 60 = 0.1667 -> visible (bullet)
+    expect(buildClockCurveData(shortMoves, 60, { troubleThresholdSec: 10 }).showTroubleLine).toBe(true);
+  });
+});
+
 

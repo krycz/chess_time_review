@@ -11,6 +11,7 @@ The app provides three linked views that share the loaded username (`?user=<user
    - Filter games by time class (`Bullet`, `Blitz`, `Rapid`, `Daily`) and optionally hide bot/coach games.
    - Precomputes board states via [chess.js](https://github.com/jhlywa/chess.js) (loaded with Subresource Integrity) for instant move stepping, including the final end-of-game / checkmate position, board flipping, and pre-move vs. post-move display modes.
    - Displays orientation-aligned player bars with ratings, captured pieces (accounting for pawn promotions and custom starting FENs), material advantage, and remaining clocks.
+   - Plots an interactive dual-clock burn & time-lead SVG curve for live games with longest-think markers, a time-trouble threshold line, and click/drag playhead scrubbing synchronized with the board and move list.
    - Summarizes per-game timing statistics: total time used, average time per move, clickable longest think, and time-trouble move counts.
    - Supports deep-linking to specific games via `?user=<username>&game=<gameId>`.
 

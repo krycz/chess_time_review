@@ -31,6 +31,8 @@ const sharedUtilsGlobals = {
   parseMovesWithClocks: "readonly",
   computeDurations: "readonly",
   computeGameTimeStats: "readonly",
+  getTroubleThresholdSec: "readonly",
+  buildClockCurveData: "readonly",
   durationToBarPercent: "readonly",
   loadRecentGamesFromArchives: "readonly",
   loadOngoingDailyGames: "readonly",
