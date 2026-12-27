@@ -12,6 +12,11 @@ const {
   getCapturedPieces,
   isBotGame,
   getGameResultMethod,
+  getVariantLabel,
+  extractActivitiesFromProfile,
+  extractActivitiesFromStats,
+  extractActivitiesFromClubs,
+  loadPlayerActivities,
 } = require("./utils.js");
 
 describe("isBotGame", () => {
@@ -1253,5 +1258,231 @@ describe("ongoing daily game helpers", () => {
     expect(merged[2].url).toBe("https://www.chess.com/game/daily/1096486999");
   });
 });
+
+// ---------------------------------------------------------------------------
+// getVariantLabel
+// ---------------------------------------------------------------------------
+describe("getVariantLabel", () => {
+  test("returns null for standard chess and empty inputs", () => {
+    expect(getVariantLabel("chess")).toBeNull();
+    expect(getVariantLabel("CHESS")).toBeNull();
+    expect(getVariantLabel("")).toBeNull();
+    expect(getVariantLabel(null)).toBeNull();
+    expect(getVariantLabel(undefined)).toBeNull();
+  });
+
+  test("maps known variants and preserves unknown ones", () => {
+    expect(getVariantLabel("chess960")).toBe("Chess960");
+    expect(getVariantLabel("bughouse")).toBe("Bughouse");
+    expect(getVariantLabel("kingofthehill")).toBe("King of the Hill");
+    expect(getVariantLabel("threecheck")).toBe("Three-Check");
+    expect(getVariantLabel("crazyhouse")).toBe("Crazyhouse");
+    expect(getVariantLabel("oddschess")).toBe("Odds Chess");
+    expect(getVariantLabel("customvariant")).toBe("customvariant");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Chess.com activity extractors
+// ---------------------------------------------------------------------------
+describe("extractActivitiesFromProfile", () => {
+  test("extracts last_online and joined with sanitized profile URL fallback", () => {
+    const acts = extractActivitiesFromProfile(
+      { last_online: 1700000200, joined: 1600000000, url: "javascript:alert(1)" },
+      "Alice"
+    );
+    expect(acts).toEqual([
+      {
+        type: "last_online",
+        category: "other",
+        timestamp: 1700000200,
+        label: "Last online",
+        detail: null,
+        url: "https://www.chess.com/member/Alice",
+      },
+      {
+        type: "joined",
+        category: "other",
+        timestamp: 1600000000,
+        label: "Joined Chess.com",
+        detail: null,
+        url: "https://www.chess.com/member/Alice",
+      },
+    ]);
+  });
+
+  test("ignores invalid or missing timestamps and non-objects", () => {
+    expect(extractActivitiesFromProfile(null, "Alice")).toEqual([]);
+    expect(extractActivitiesFromProfile({ last_online: 0, joined: -5 }, "Alice")).toEqual([]);
+  });
+});
+
+describe("extractActivitiesFromStats", () => {
+  test("extracts tactics and lessons high/low milestones and ignores puzzle_rush", () => {
+    const acts = extractActivitiesFromStats(
+      {
+        tactics: {
+          highest: { rating: 1800, date: 1700000500 },
+          lowest: { rating: 900, date: 1600000500 },
+        },
+        lessons: {
+          highest: { rating: 1200, date: 1700000600 },
+          lowest: { rating: 800, date: 1600000600 },
+        },
+        puzzle_rush: {
+          best: { total_attempts: 20, score: 18 },
+        },
+      },
+      "Alice"
+    );
+    expect(acts).toEqual([
+      {
+        type: "puzzle",
+        category: "puzzle",
+        timestamp: 1700000500,
+        label: "Puzzle peak",
+        detail: "rating 1800",
+        url: "https://www.chess.com/member/Alice/stats/puzzles",
+      },
+      {
+        type: "puzzle",
+        category: "puzzle",
+        timestamp: 1600000500,
+        label: "Puzzle low",
+        detail: "rating 900",
+        url: "https://www.chess.com/member/Alice/stats/puzzles",
+      },
+      {
+        type: "lessons",
+        category: "other",
+        timestamp: 1700000600,
+        label: "Lessons peak",
+        detail: "rating 1200",
+        url: "https://www.chess.com/member/Alice",
+      },
+      {
+        type: "lessons",
+        category: "other",
+        timestamp: 1600000600,
+        label: "Lessons low",
+        detail: "rating 800",
+        url: "https://www.chess.com/member/Alice",
+      },
+    ]);
+  });
+
+  test("deduplicates when highest and lowest share the same date and rating", () => {
+    const acts = extractActivitiesFromStats(
+      {
+        tactics: {
+          highest: { rating: 1500, date: 1700000500 },
+          lowest: { rating: 1500, date: 1700000500 },
+        },
+        lessons: {
+          highest: { rating: 1000, date: 1700000600 },
+          lowest: { rating: 1000, date: 1700000600 },
+        },
+      },
+      "Bob"
+    );
+    expect(acts).toHaveLength(2);
+    expect(acts[0].label).toBe("Puzzle activity");
+    expect(acts[1].label).toBe("Lessons activity");
+  });
+});
+
+describe("extractActivitiesFromClubs", () => {
+  test("extracts club join dates, ignores club.last_activity, and sanitizes URLs", () => {
+    const acts = extractActivitiesFromClubs({
+      clubs: [
+        {
+          name: "Zurich Chess",
+          joined: 1700000100,
+          last_activity: 1799999999,
+          url: "https://www.chess.com/club/zurich-chess",
+        },
+        {
+          name: "Bad Link Club",
+          joined: 1700000200,
+          url: "https://evil.example/club",
+          "@id": "https://www.chess.com/club/safe-club",
+        },
+        {
+          name: "No Join Date",
+          last_activity: 1799999999,
+        },
+      ],
+    });
+    expect(acts).toEqual([
+      {
+        type: "club",
+        category: "other",
+        timestamp: 1700000100,
+        label: "Joined club",
+        detail: "Zurich Chess",
+        url: "https://www.chess.com/club/zurich-chess",
+      },
+      {
+        type: "club",
+        category: "other",
+        timestamp: 1700000200,
+        label: "Joined club",
+        detail: "Bad Link Club",
+        url: "https://www.chess.com/club/safe-club",
+      },
+    ]);
+  });
+});
+
+describe("loadPlayerActivities", () => {
+  test("fetches profile, stats, and clubs serially and handles partial failures", async () => {
+    const callOrder = [];
+    const fetchMock = jest.fn(async (url) => {
+      callOrder.push(url);
+      if (url.endsWith("/stats")) {
+        return { ok: false, status: 500, json: async () => ({}) };
+      }
+      if (url.endsWith("/clubs")) {
+        return { ok: true, status: 200, json: async () => ({ clubs: [{ name: "Club A", joined: 1700000300, url: "https://www.chess.com/club/a" }] }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ last_online: 1700000100 }) };
+    });
+
+    const res = await loadPlayerActivities(fetchMock, "Alice");
+    expect(callOrder).toEqual([
+      "https://api.chess.com/pub/player/alice",
+      "https://api.chess.com/pub/player/alice/stats",
+      "https://api.chess.com/pub/player/alice/clubs",
+    ]);
+    expect(res.ok).toBe(true);
+    expect(res.partialFailure).toBe(true);
+    expect(res.rateLimited).toBe(false);
+    expect(res.activities.map((a) => a.type)).toEqual(["last_online", "club"]);
+  });
+
+  test("stops immediately on HTTP 429 and tolerates network errors", async () => {
+    const fetch429 = jest.fn(async (url) => {
+      if (url.endsWith("/stats")) return { ok: false, status: 429, json: async () => ({}) };
+      return { ok: true, status: 200, json: async () => ({ last_online: 1700000100 }) };
+    });
+    const res429 = await loadPlayerActivities(fetch429, "Alice");
+    expect(fetch429).toHaveBeenCalledTimes(2);
+    expect(res429.ok).toBe(false);
+    expect(res429.rateLimited).toBe(true);
+    expect(res429.status).toBe(429);
+
+    const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const fetchNetErr = jest.fn(async () => { throw new Error("offline"); });
+      const resErr = await loadPlayerActivities(fetchNetErr, "Alice");
+      expect(resErr.ok).toBe(false);
+      expect(resErr.activities).toEqual([]);
+      expect(resErr.status).toBe(0);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+});
+
 
 

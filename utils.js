@@ -1008,6 +1008,226 @@ function mergeGamesWithOngoing(archivedGames, ongoingGames) {
   return merged;
 }
 
+const VARIANT_LABELS = Object.assign(Object.create(null), {
+  chess960: "Chess960",
+  bughouse: "Bughouse",
+  kingofthehill: "King of the Hill",
+  threecheck: "Three-Check",
+  crazyhouse: "Crazyhouse",
+  oddschess: "Odds Chess",
+});
+
+// Return a readable label for non-standard Chess.com variants, or null for standard chess.
+function getVariantLabel(rules) {
+  if (!rules || typeof rules !== "string") return null;
+  const trimmed = rules.trim();
+  if (!trimmed) return null;
+  const key = trimmed.toLowerCase();
+  if (key === "chess") return null;
+  if (Object.prototype.hasOwnProperty.call(VARIANT_LABELS, key)) {
+    return VARIANT_LABELS[key];
+  }
+  return trimmed;
+}
+
+function buildMemberUrl(username, suffix) {
+  const cleanUser = (username || "").trim();
+  if (!cleanUser) return null;
+  return sanitizeChessComUrl(
+    `https://www.chess.com/member/${encodeURIComponent(cleanUser)}${suffix || ""}`
+  );
+}
+
+// Extract timestamped account milestones (last online, joined) from /pub/player/{username}.
+function extractActivitiesFromProfile(profile, username) {
+  if (!profile || typeof profile !== "object") return [];
+  const profileUrl = sanitizeChessComUrl(profile.url) || buildMemberUrl(username, "");
+  const out = [];
+  if (Number.isFinite(profile.last_online) && profile.last_online > 0) {
+    out.push({
+      type: "last_online",
+      category: "other",
+      timestamp: profile.last_online,
+      label: "Last online",
+      detail: null,
+      url: profileUrl,
+    });
+  }
+  if (Number.isFinite(profile.joined) && profile.joined > 0) {
+    out.push({
+      type: "joined",
+      category: "other",
+      timestamp: profile.joined,
+      label: "Joined Chess.com",
+      detail: null,
+      url: profileUrl,
+    });
+  }
+  return out;
+}
+
+// Extract dated puzzle (tactics) and lesson rating milestones from /pub/player/{username}/stats.
+// Puzzle Rush has no timestamp in the public API, so it is intentionally omitted.
+function extractActivitiesFromStats(stats, username) {
+  if (!stats || typeof stats !== "object") return [];
+  const profileUrl = buildMemberUrl(username, "");
+  const puzzleUrl = buildMemberUrl(username, "/stats/puzzles");
+  const out = [];
+
+  function formatRatingDetail(entry) {
+    return entry && Number.isFinite(entry.rating) ? `rating ${entry.rating}` : null;
+  }
+
+  function addHighLow(section, cfg) {
+    if (!section || typeof section !== "object") return;
+    const high = section.highest;
+    const low = section.lowest;
+    const hasHigh = Boolean(high && typeof high === "object" && Number.isFinite(high.date) && high.date > 0);
+    const hasLow = Boolean(low && typeof low === "object" && Number.isFinite(low.date) && low.date > 0);
+    if (hasHigh && hasLow && high.date === low.date && high.rating === low.rating) {
+      out.push({
+        type: cfg.type,
+        category: cfg.category,
+        timestamp: high.date,
+        label: cfg.singleLabel,
+        detail: formatRatingDetail(high),
+        url: cfg.url,
+      });
+      return;
+    }
+    if (hasHigh) {
+      out.push({
+        type: cfg.type,
+        category: cfg.category,
+        timestamp: high.date,
+        label: cfg.highLabel,
+        detail: formatRatingDetail(high),
+        url: cfg.url,
+      });
+    }
+    if (hasLow) {
+      out.push({
+        type: cfg.type,
+        category: cfg.category,
+        timestamp: low.date,
+        label: cfg.lowLabel,
+        detail: formatRatingDetail(low),
+        url: cfg.url,
+      });
+    }
+  }
+
+  addHighLow(stats.tactics, {
+    type: "puzzle",
+    category: "puzzle",
+    singleLabel: "Puzzle activity",
+    highLabel: "Puzzle peak",
+    lowLabel: "Puzzle low",
+    url: puzzleUrl,
+  });
+  addHighLow(stats.lessons, {
+    type: "lessons",
+    category: "other",
+    singleLabel: "Lessons activity",
+    highLabel: "Lessons peak",
+    lowLabel: "Lessons low",
+    url: profileUrl,
+  });
+
+  return out;
+}
+
+// Extract club join timestamps from /pub/player/{username}/clubs.
+// club.last_activity reflects the club itself rather than the player, so it is ignored.
+function extractActivitiesFromClubs(clubsData) {
+  if (!clubsData || !Array.isArray(clubsData.clubs)) return [];
+  const out = [];
+  for (const club of clubsData.clubs) {
+    if (!club || typeof club !== "object") continue;
+    if (!Number.isFinite(club.joined) || club.joined <= 0) continue;
+    const clubName = typeof club.name === "string" && club.name.trim() ? club.name.trim() : null;
+    const clubUrl = sanitizeChessComUrl(club.url) || sanitizeChessComUrl(club["@id"]);
+    out.push({
+      type: "club",
+      category: "other",
+      timestamp: club.joined,
+      label: "Joined club",
+      detail: clubName,
+      url: clubUrl,
+    });
+  }
+  return out;
+}
+
+// Fetch profile, stats, and clubs serially (respecting Chess.com PubAPI rate-limit guidance)
+// and extract timestamped player activities. Stops immediately on HTTP 429.
+async function loadPlayerActivities(fetchImpl, username) {
+  const cleanUsername = (username || "").trim().toLowerCase();
+  if (!cleanUsername) {
+    return { activities: [], ok: true, partialFailure: false, rateLimited: false, status: 200 };
+  }
+  const fetchFn = typeof fetchImpl === "function" ? fetchImpl : (u) => fetch(u);
+  const encodedUser = encodeURIComponent(cleanUsername);
+  const endpoints = [
+    {
+      name: "profile",
+      url: `https://api.chess.com/pub/player/${encodedUser}`,
+      extract: (data) => extractActivitiesFromProfile(data, username),
+    },
+    {
+      name: "stats",
+      url: `https://api.chess.com/pub/player/${encodedUser}/stats`,
+      extract: (data) => extractActivitiesFromStats(data, username),
+    },
+    {
+      name: "clubs",
+      url: `https://api.chess.com/pub/player/${encodedUser}/clubs`,
+      extract: (data) => extractActivitiesFromClubs(data),
+    },
+  ];
+
+  const activities = [];
+  let successCount = 0;
+  let failureCount = 0;
+  let rateLimited = false;
+  let status = 200;
+
+  for (const ep of endpoints) {
+    try {
+      const res = await fetchFn(ep.url);
+      const ok = Boolean(res && res.ok);
+      const resStatus = res && typeof res.status === "number" ? res.status : 0;
+      if (!ok) {
+        failureCount++;
+        status = resStatus;
+        if (resStatus === 429) {
+          rateLimited = true;
+          break;
+        }
+        continue;
+      }
+      const data = await res.json();
+      activities.push(...ep.extract(data));
+      successCount++;
+    } catch (err) {
+      failureCount++;
+      status = 0;
+      if (typeof console !== "undefined" && typeof console.warn === "function") {
+        console.warn(`Failed to load ${ep.name} activities from ${ep.url}:`, err);
+      }
+    }
+  }
+
+  return {
+    activities,
+    ok: !rateLimited && (successCount > 0 || failureCount === 0),
+    partialFailure: failureCount > 0 && successCount > 0,
+    rateLimited,
+    status,
+  };
+}
+
+
 // URL & cross-page navigation helpers
 function getUsernameFromUrl(searchStr) {
   const rawSearch = searchStr !== undefined
@@ -1227,6 +1447,11 @@ if (typeof module !== "undefined" && module.exports) {
     loadRecentGamesFromArchives,
     loadOngoingDailyGames,
     mergeGamesWithOngoing,
+    getVariantLabel,
+    extractActivitiesFromProfile,
+    extractActivitiesFromStats,
+    extractActivitiesFromClubs,
+    loadPlayerActivities,
     getCurrentMonthArchiveUrl,
     ensureCurrentMonthArchive,
     isImmutablePastArchiveUrl,

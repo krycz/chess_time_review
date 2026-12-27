@@ -13,7 +13,7 @@
   <meta charset="utf-8" />
   <title>Chess.com Time of Day Timeline</title>
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <meta name="description" content="Visualize Chess.com playing times across the 24-hour day, distinguishing bullet, blitz, rapid, and daily games across weekdays, weekends, and public holidays." />
+  <meta name="description" content="Visualize Chess.com playing times across the 24-hour day, distinguishing bullet, blitz, rapid, daily, bot/coach games, puzzles, and other Chess.com activities across weekdays, weekends, and public holidays." />
   <link rel="stylesheet" href="styles.css" />
   <link rel="stylesheet" href="time_of_day.css" />
 </head>
@@ -47,14 +47,17 @@
     <span class="legend-item"><span class="legend-swatch tod-swatch-rapid"></span>Rapid</span>
     <span class="legend-item"><span class="legend-swatch tod-swatch-daily"></span>Daily move</span>
     <span class="legend-item"><span class="legend-swatch tod-swatch-daily-ongoing"></span>Ongoing daily move</span>
+    <span class="legend-item"><span class="legend-swatch tod-swatch-bot"></span>Bot / Coach</span>
+    <span class="legend-item"><span class="legend-swatch tod-swatch-puzzle"></span>Puzzle</span>
+    <span class="legend-item"><span class="legend-swatch tod-swatch-activity"></span>Other activity</span>
     <span class="legend-sep" aria-hidden="true"></span>
     <span class="legend-item"><span class="legend-swatch tod-swatch-weekday"></span>Weekday</span>
     <span class="legend-item"><span class="legend-swatch tod-swatch-weekend"></span>Weekend</span>
     <span id="holidayLegendItem" class="legend-item" style="display:none"><span class="legend-swatch tod-swatch-holiday"></span><span id="holidayLegendLabel">Public holiday</span></span>
-    <span class="legend-hint small">Click a finished game to review move times; click an ongoing game to open on Chess.com.</span>
+    <span class="legend-hint small">Click a finished game to review move times; click an ongoing game or activity to open on Chess.com.</span>
   </div>
 
-  <div id="tod-empty" style="display:none">No games found in loaded archives or current games.</div>
+  <div id="tod-empty" style="display:none">No games or activities found in loaded archives or profile data.</div>
   <div id="todChart" class="tod-chart" style="display:none"></div>
   <div id="todTooltip" class="tod-tooltip"></div>
 
@@ -71,6 +74,18 @@
         </select>
         <p id="holidaySettingsHelp" class="settings-help small">Loads official public holidays for the selected country or region and highlights them on the timeline.</p>
         <p id="holidayStatus" class="settings-status small" role="status" aria-live="polite"></p>
+        <div class="settings-section">
+          <div class="settings-label">Activities shown</div>
+          <label class="settings-checkbox">
+            <input id="includeBotsCheckbox" type="checkbox" checked />
+            <span>Include bot &amp; coach games</span>
+          </label>
+          <label class="settings-checkbox">
+            <input id="includeActivitiesCheckbox" type="checkbox" checked />
+            <span>Include puzzles &amp; other Chess.com activities</span>
+          </label>
+          <p class="settings-help small">Includes archived bot/coach games, puzzle &amp; lesson rating milestones, club joins, and last-online time. Individual puzzle solves and unsaved bot games are not exposed by Chess.com's public API.</p>
+        </div>
       </div>
       <div class="settings-dialog-footer">
         <button id="doneSettingsBtn" type="button" class="dialog-done-btn">Done</button>

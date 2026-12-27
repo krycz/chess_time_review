@@ -290,6 +290,139 @@ describe("time of day loading sessions", () => {
     expect(elements.status.textContent).toContain("429");
     expect(elements.status.textContent).not.toContain("No archives found");
   });
+
+  test("loads activities, scopes them to the loaded archive window, expands on loadAdditionalDays, and supports activity-only accounts", async () => {
+    const { context, elements } = setup();
+    const novTs = Math.floor(Date.UTC(2026, 10, 15, 12, 0, 0) / 1000);
+    const decTs = Math.floor(Date.UTC(2026, 11, 10, 18, 0, 0) / 1000);
+    context.fetch.mockImplementation(async (url) => {
+      if (url.endsWith("/games/archives")) {
+        return response({
+          archives: [
+            "https://api.chess.com/pub/player/alice/games/2026/11",
+            "https://api.chess.com/pub/player/alice/games/2026/12",
+          ],
+        });
+      }
+      if (url.endsWith("/games/2026/11")) {
+        return response({ games: [{ id: "nov-game", end_time: novTs }] });
+      }
+      if (url.endsWith("/games")) return response({ games: [] });
+      if (url.endsWith("/pub/player/alice")) {
+        return response({ last_online: decTs, joined: novTs - 86400 * 30, url: "https://www.chess.com/member/alice" });
+      }
+      if (url.endsWith("/pub/player/alice/stats")) {
+        return response({
+          tactics: { highest: { rating: 1800, date: decTs }, lowest: { rating: 1200, date: novTs } },
+        });
+      }
+      if (url.endsWith("/pub/player/alice/clubs")) {
+        return response({ clubs: [] });
+      }
+      return response({});
+    });
+    context.loadRecentGamesFromArchives.mockResolvedValue({
+      games: [{ id: "dec-game", end_time: decTs }],
+      archivesLoaded: 1,
+      failedArchives: [],
+      rateLimited: false,
+    });
+
+    await context.loadArchivesForUser("alice");
+    // Only December archive is loaded (1 of 2), so Nov tactic low & joined are outside the window
+    expect(elements.status.textContent).toBe("Loaded 1 games and 2 activities from 1 monthly archive.");
+    expect(context.renderChart).toHaveBeenCalledTimes(1);
+
+    // Loading the older November archive expands the window and includes all 4 activities
+    await context.loadAdditionalDays();
+    expect(elements.status.textContent).toBe("Loaded 2 games and 4 activities from 2 monthly archives.");
+    expect(context.renderChart).toHaveBeenCalledTimes(2);
+
+    // Activity-only account (empty archives, no ongoing games, but has profile/stats activities)
+    context.fetch.mockImplementation(async (url) => {
+      if (url.endsWith("/games/archives")) return response({ archives: [] });
+      if (url.endsWith("/games")) return response({ games: [] });
+      if (url.endsWith("/pub/player/puzzler")) {
+        return response({ last_online: decTs, url: "https://www.chess.com/member/puzzler" });
+      }
+      if (url.endsWith("/pub/player/puzzler/stats")) {
+        return response({ tactics: { highest: { rating: 1500, date: decTs }, lowest: { rating: 1500, date: decTs } } });
+      }
+      if (url.endsWith("/pub/player/puzzler/clubs")) return response({ clubs: [] });
+      return response({});
+    });
+
+    await context.loadArchivesForUser("puzzler");
+    expect(elements.status.textContent).toBe("Loaded 2 Chess.com activities.");
+    expect(context.renderChart).toHaveBeenCalledTimes(3);
+  });
+
+  test("ignores stale activity responses when switching users mid-load", async () => {
+    const { context, elements } = setup();
+    const oldActivities = deferred();
+    const oldStarted = deferred();
+    const decTs = Math.floor(Date.UTC(2026, 11, 10, 18, 0, 0) / 1000);
+    context.loadRecentGamesFromArchives.mockResolvedValue({
+      games: [],
+      archivesLoaded: 1,
+      failedArchives: [],
+      rateLimited: false,
+    });
+    context.fetch.mockImplementation(async (url) => {
+      if (url.endsWith("/games/archives")) {
+        return response({ archives: ["https://api.chess.com/pub/player/x/games/2026/12"] });
+      }
+      if (url.endsWith("/games")) return response({ games: [] });
+      if (url.endsWith("/pub/player/old")) {
+        oldStarted.resolve();
+        await oldActivities.promise;
+        return response({ last_online: decTs });
+      }
+      if (url.endsWith("/pub/player/new")) {
+        return response({ last_online: decTs });
+      }
+      return response({});
+    });
+
+    const oldReq = context.loadArchivesForUser("old");
+    await oldStarted.promise;
+    await context.loadArchivesForUser("new");
+    const newStatus = elements.status.textContent;
+    expect(newStatus).toBe("Loaded 1 Chess.com activity.");
+
+    oldActivities.resolve();
+    await oldReq;
+    expect(state(context).sessionUsername).toBe("new");
+    expect(elements.status.textContent).toBe(newStatus);
+    expect(context.renderChart).toHaveBeenCalledTimes(1);
+  });
+
+  test("skips profile activity fetches when ongoing daily games hit HTTP 429", async () => {
+    const { context, elements } = setup();
+    const requestedUrls = [];
+    context.fetch.mockImplementation(async (url) => {
+      requestedUrls.push(url);
+      if (url.endsWith("/games/archives")) {
+        return response({ archives: ["https://api.chess.com/pub/player/alice/games/2026/12"] });
+      }
+      if (url.endsWith("/games")) return { ok: false, status: 429, json: async () => ({}) };
+      return response({});
+    });
+    context.loadRecentGamesFromArchives.mockResolvedValue({
+      games: [{ url: "https://www.chess.com/game/daily/1", end_time: 2100, time_class: "daily" }],
+      archivesLoaded: 1,
+      failedArchives: [],
+      rateLimited: false,
+    });
+
+    await context.loadArchivesForUser("alice");
+    expect(requestedUrls.some((u) => u.endsWith("/stats"))).toBe(false);
+    expect(requestedUrls.some((u) => u.endsWith("/clubs"))).toBe(false);
+    expect(elements.status.textContent).toBe(
+      "Loaded 1 games from 1 monthly archive (ongoing daily games skipped: rate limited)."
+    );
+  });
 });
+
 
 
