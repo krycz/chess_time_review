@@ -732,3 +732,253 @@ test("getMyDailyMoveTimes scales durations into [start, end] instead of stacking
   expect(times[0]).toBeLessThan(times[1]);
 });
 
+test("bot and coach games render with distinct classes, point fallback when untimed, and daily bot move styling", () => {
+  const { context, el } = setupChart({
+    extraContext: {
+      isBotGame: utils.isBotGame,
+      getPgnTag: utils.getPgnTag,
+      parseTimeControl: utils.parseTimeControl,
+      parseMovesWithClocks: utils.parseMovesWithClocks,
+      computeDurations: utils.computeDurations,
+    },
+  });
+  const base = new Date(2026, 0, 15, 10, 0, 0).getTime() / 1000;
+  const coachLive = {
+    start_time: base,
+    end_time: base + 900,
+    time_class: "rapid",
+    url: "https://www.chess.com/game/live/2001",
+    pgn: '[Event "Play vs Coach"]',
+    white: { username: "Alice", result: "win" },
+    black: { username: "Coach-Magnus", result: "checkmated" },
+  };
+  const botPointFallback = {
+    end_time: base + 3600,
+    time_class: "blitz",
+    url: "https://www.chess.com/game/live/2002",
+    white: { username: "Alice", result: "win" },
+    black: { username: "Martin", title: "BOT", result: "resigned" },
+  };
+  const dailyBotOngoing = utils.normalizeOngoingDailyGame({
+    url: "https://www.chess.com/game/daily/2003",
+    white: "https://api.chess.com/pub/player/alice",
+    black: { username: "BotDaily", title: "BOT", result: "" },
+    start_time: base + 7200,
+    last_activity: base + 9000,
+    time_control: "1/259200",
+    time_class: "daily",
+    pgn: `[White "Alice"]
+[Black "BotDaily"]
+[TimeControl "1/259200"]
+[Result "*"]
+
+1. e4 {[%clk 72:00:00]} 1... e5 {[%clk 71:30:00]} *`,
+  });
+
+  context.renderChart([coachLive, botPointFallback, dailyBotOngoing], "Alice");
+
+  const markers = el("todChart").children[1].children[1].children;
+  expect(markers).toHaveLength(3);
+  expect(markers[0].className).toBe("tod-block tod-block-bot");
+  expect(markers[0].attributes["aria-label"]).toContain("Coach (rapid): 10:00–10:15 (vs Coach-Magnus, win)");
+  expect(markers[1].className).toBe("tod-block tod-block-bot");
+  expect(markers[1].attributes["aria-label"]).toContain("Bot (blitz) ~11:00 (vs Martin, win)");
+  expect(markers[2].className).toBe("tod-move tod-move-bot tod-move-ongoing");
+  expect(markers[2].attributes["aria-label"]).toContain("Daily bot move ~12:00 (vs BotDaily, ongoing)");
+});
+
+test("variant labels appear in game and bot tooltips and aria-labels", () => {
+  const { context, el } = setupChart({
+    extraContext: {
+      isBotGame: utils.isBotGame,
+      getPgnTag: utils.getPgnTag,
+      parseTimeControl: utils.parseTimeControl,
+      parseMovesWithClocks: utils.parseMovesWithClocks,
+      computeDurations: utils.computeDurations,
+    },
+  });
+  const start = new Date(2026, 0, 15, 14, 0, 0).getTime() / 1000;
+  context.renderChart([
+    {
+      start_time: start,
+      end_time: start + 600,
+      time_class: "blitz",
+      rules: "chess960",
+      id: "v1",
+      white: { username: "Alice", result: "win" },
+      black: { username: "Bob", result: "resigned" },
+    },
+    {
+      start_time: start + 1200,
+      end_time: start + 1800,
+      time_class: "rapid",
+      rules: "chess960",
+      id: "v2",
+      white: { username: "Alice", result: "win" },
+      black: { username: "Bot960", title: "BOT", result: "resigned" },
+    },
+  ], "Alice");
+
+  const markers = el("todChart").children[1].children[1].children;
+  expect(markers[0].attributes["aria-label"]).toContain("blitz (Chess960): 14:00–14:10");
+  expect(markers[1].attributes["aria-label"]).toContain("Bot (rapid, Chess960): 14:20–14:30");
+});
+
+test("renders puzzle and other Chess.com activities with links, clamps at midnight, and respects windowStartTs", () => {
+  const { context, el } = setupChart();
+  const lateTs = new Date(2026, 0, 15, 23, 59, 30).getTime() / 1000;
+  const olderTs = new Date(2026, 0, 10, 9, 0, 0).getTime() / 1000;
+  const activities = [
+    {
+      type: "puzzle",
+      category: "puzzle",
+      timestamp: lateTs,
+      label: "Puzzle peak",
+      detail: "rating 1850",
+      url: "https://www.chess.com/member/Alice/stats/puzzles",
+    },
+    {
+      type: "club",
+      category: "other",
+      timestamp: olderTs,
+      label: "Joined club",
+      detail: "Zurich Chess",
+      url: "https://www.chess.com/club/zurich-chess",
+    },
+  ];
+
+  // With windowStartTs excluding olderTs, only the puzzle activity appears, and lateTs stays on Jan 15
+  context.renderChart([], "Alice", activities, { windowStartTs: lateTs - 3600 });
+  let rows = el("todChart").children.slice(1);
+  expect(rows).toHaveLength(1);
+  const puzzleMarker = rows[0].children[1].children[0];
+  expect(puzzleMarker.tagName).toBe("a");
+  expect(puzzleMarker.className).toBe("tod-activity tod-activity-puzzle tod-activity-right");
+  expect(puzzleMarker.href).toBe("https://www.chess.com/member/Alice/stats/puzzles");
+  expect(puzzleMarker.target).toBe("_blank");
+  expect(puzzleMarker.rel).toBe("noopener noreferrer");
+  expect(puzzleMarker.attributes["aria-label"]).toContain("Puzzle peak ~23:59 (rating 1850) — open on Chess.com");
+  const leftPct = parseFloat(puzzleMarker.style.left);
+  const widthPct = parseFloat(puzzleMarker.style.width);
+  expect(leftPct + widthPct).toBeLessThanOrEqual(100.0001);
+
+  // Without windowStartTs, both days render
+  context.renderChart([], "Alice", activities, { windowStartTs: null });
+  rows = el("todChart").children.slice(1);
+  expect(rows).toHaveLength(2);
+  expect(rows[1].children[1].children[0].className).toBe("tod-activity tod-activity-other");
+  expect(rows[1].children[1].children[0].attributes["aria-label"]).toContain("Joined club ~09:00 (Zurich Chess)");
+});
+
+test("bot and activity visibility checkboxes default to enabled, toggle markers, update status/empty text, and persist", () => {
+  const localStorage = makeStorage();
+  const { context, el } = setupChart({
+    localStorage,
+    extraContext: { isBotGame: utils.isBotGame },
+  });
+  const ts = new Date(2026, 0, 15, 12, 0, 0).getTime() / 1000;
+  const games = [
+    { start_time: ts, end_time: ts + 300, time_class: "blitz", id: "h1", white: { username: "Alice" }, black: { username: "Bob" } },
+    { start_time: ts + 600, end_time: ts + 900, time_class: "rapid", id: "b1", white: { username: "Alice" }, black: { username: "Bot", title: "BOT" } },
+  ];
+  const activities = [
+    { type: "puzzle", category: "puzzle", timestamp: ts + 1200, label: "Puzzle peak", detail: "rating 1700", url: "https://www.chess.com/member/Alice/stats/puzzles" },
+  ];
+
+  expect(el("includeBotsCheckbox").checked).toBe(true);
+  expect(el("includeActivitiesCheckbox").checked).toBe(true);
+
+  context.__games = games;
+  context.__activities = activities;
+  runIn(context, "sessionUsername = 'Alice'; sessionGames = __games; sessionActivities = __activities; sessionArchives = ['https://api.chess.com/pub/player/alice/games/2026/01']; sessionArchivesLoaded = 1;");
+  context.renderChart(games, "Alice", activities);
+  expect(el("todChart").children[1].children[1].children).toHaveLength(3);
+
+  // Toggle bots off
+  el("includeBotsCheckbox").checked = false;
+  el("includeBotsCheckbox").listeners.change();
+  expect(localStorage.getItem("chess_time_tod_include_bots")).toBe("false");
+  expect(el("todChart").children[1].children[1].children).toHaveLength(2);
+  expect(el("status").textContent).toContain("(1 bot hidden)");
+  expect(el("activitiesFilterStatus").textContent).toBe(el("status").textContent);
+
+  // Toggle activities off
+  el("includeActivitiesCheckbox").checked = false;
+  el("includeActivitiesCheckbox").listeners.change();
+  expect(localStorage.getItem("chess_time_tod_include_activities")).toBe("false");
+  expect(el("todChart").children[1].children[1].children).toHaveLength(1);
+
+  // When all loaded items are filtered out, empty message mentions Settings filters
+  context.renderChart([games[1]], "Alice", activities);
+  expect(el("tod-empty").textContent).toBe("All loaded games or activities are hidden by Settings filters.");
+
+  // Reloading restores persisted false values
+  const reloaded = setupChart({ localStorage });
+  expect(reloaded.el("includeBotsCheckbox").checked).toBe(false);
+  expect(reloaded.el("includeActivitiesCheckbox").checked).toBe(false);
+});
+
+test("staggers overlapping activity pills, falls back to role=img when URL is absent, and annotates daily variants & ongoing bot fallbacks", () => {
+  const { context, el } = setupChart({
+    extraContext: { isBotGame: utils.isBotGame },
+  });
+  const ts = new Date(2026, 0, 15, 10, 0, 0).getTime() / 1000;
+  const activities = [
+    { type: "joined", category: "other", timestamp: ts, label: "Joined Chess.com", detail: null, url: null },
+    { type: "last_online", category: "other", timestamp: ts + 60, label: "Last online", detail: null, url: "javascript:alert(1)" },
+  ];
+  const games = [
+    {
+      start_time: ts + 3600,
+      end_time: ts + 7200,
+      time_class: "daily",
+      rules: "chess960",
+      pgn: "moves",
+      white: "Alice",
+      black: "Bob",
+    },
+    {
+      is_ongoing: true,
+      last_activity: ts + 10800,
+      time_class: "daily",
+      white: { username: "Alice" },
+      black: { username: "BotDaily", title: "BOT" },
+    },
+  ];
+  context.renderChart(games, "Alice", activities);
+  const markers = el("todChart").children[1].children[1].children;
+  const actMarkers = markers.filter((m) => m.className.startsWith("tod-activity"));
+  expect(actMarkers).toHaveLength(2);
+  expect(actMarkers[0].tagName).toBe("div");
+  expect(actMarkers[0].attributes.role).toBe("img");
+  expect(actMarkers[0].className).toContain("tod-activity-slot-0");
+  expect(actMarkers[1].tagName).toBe("div");
+  expect(actMarkers[1].className).toContain("tod-activity-slot-1");
+
+  const dailyMove = markers.find((m) => m.className.startsWith("tod-move"));
+  expect(dailyMove.attributes["aria-label"]).toContain("Daily move (Chess960) ~");
+
+  const ongoingBotFallback = markers.find((m) => m.className.includes("tod-block-bot"));
+  expect(ongoingBotFallback.className).toBe("tod-block tod-block-bot tod-block-ongoing");
+  expect(ongoingBotFallback.attributes["aria-label"]).toContain("Bot (daily) ~13:00");
+});
+
+test("getLoadedWindowStartTs skips hidden bot games when determining activity window", () => {
+  const { context } = setupChart({
+    extraContext: { isBotGame: utils.isBotGame },
+  });
+  const decArchive = "https://api.chess.com/pub/player/alice/games/2026/12";
+  const novArchive = "https://api.chess.com/pub/player/alice/games/2026/11";
+  const oldBotStart = Math.floor(Date.UTC(2025, 0, 1, 12, 0, 0) / 1000);
+  const games = [
+    { start_time: oldBotStart, end_time: oldBotStart + 600, time_class: "rapid", black: { username: "Bot", title: "BOT" } },
+  ];
+  context.__archives = [novArchive, decArchive];
+  context.__games = games;
+  const windowWithBots = runIn(context, "includeBotGames = true; getLoadedWindowStartTs(__archives, 1, __games);");
+  const windowWithoutBots = runIn(context, "includeBotGames = false; getLoadedWindowStartTs(__archives, 1, __games);");
+  expect(windowWithBots).toBe(oldBotStart);
+  expect(windowWithoutBots).toBeGreaterThan(oldBotStart);
+});
+
+
