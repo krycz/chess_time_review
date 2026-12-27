@@ -1428,6 +1428,84 @@ describe("getTroubleThresholdSec and buildClockCurveData", () => {
     // 10 / 60 = 0.1667 -> visible (bullet)
     expect(buildClockCurveData(shortMoves, 60, { troubleThresholdSec: 10 }).showTroubleLine).toBe(true);
   });
+
+  test("buildClockCurveData handles initialTimeSec === null and all-zero durations", () => {
+    const flatMoves = [
+      { index: 0, ply: 1, moveNumber: 1, color: "w", san: "e4", clkAfter: 300, duration: 0 },
+      { index: 1, ply: 2, moveNumber: 1, color: "b", san: "e5", clkAfter: 295, duration: 0 },
+      { index: 2, ply: 3, moveNumber: 2, color: "w", san: "Nf3", clkAfter: 290, duration: 0 },
+    ];
+    const curve = buildClockCurveData(flatMoves, null, { userColor: "w" });
+
+    expect(curve).not.toBeNull();
+    expect(curve.yMax).toBe(300);
+    expect(curve.states[0].userSec).toBeNull();
+    expect(curve.states[0].oppSec).toBeNull();
+    expect(curve.states[1].userSec).toBe(300);
+    expect(curve.states[1].oppSec).toBeNull();
+    expect(curve.userSegments[0].map((p) => p.stateIndex)).toEqual([1, 2, 3]);
+    expect(curve.oppSegments[0].map((p) => p.stateIndex)).toEqual([2, 3]);
+    expect(curve.longestUser).toBeNull();
+    expect(curve.longestOpp).toBeNull();
+  });
+
+  test("buildClockCurveData splits leadBands across null clock gaps without bridging", () => {
+    const flatMoves = [
+      { index: 0, ply: 1, moveNumber: 1, color: "w", san: "e4", clkAfter: 175, duration: 5 },
+      { index: 1, ply: 2, moveNumber: 1, color: "b", san: "e5", clkAfter: 165, duration: 15 },
+      // Gap on move 2: White clock missing
+      { index: 2, ply: 3, moveNumber: 2, color: "w", san: "Nf3", clkAfter: null, duration: null },
+      { index: 3, ply: 4, moveNumber: 2, color: "b", san: "Nc6", clkAfter: 155, duration: 10 },
+      // Resume move 3: both clocks present again
+      { index: 4, ply: 5, moveNumber: 3, color: "w", san: "Bb5", clkAfter: 160, duration: null },
+      { index: 5, ply: 6, moveNumber: 3, color: "b", san: "a6", clkAfter: 145, duration: 10 },
+    ];
+    const curve = buildClockCurveData(flatMoves, 180, { userColor: "w" });
+
+    // Run 1: states [0, 2]; state 4 has null userSec so run breaks; Run 2 has only state [6] (< 2 points)
+    expect(curve.leadBands).toHaveLength(1);
+    expect(curve.leadBands[0].points.map((p) => p.stateIndex)).toEqual([0, 2]);
+  });
+
+  test("buildClockCurveData handles lead touching zero (+10 -> 0 -> +5) and flat zero (0 -> 0 -> 0)", () => {
+    const bounceMoves = [
+      { index: 0, ply: 1, moveNumber: 1, color: "w", san: "e4", clkAfter: 170, duration: 10 },
+      { index: 1, ply: 2, moveNumber: 1, color: "b", san: "e5", clkAfter: 160, duration: 20 },
+      { index: 2, ply: 3, moveNumber: 2, color: "w", san: "Nf3", clkAfter: 150, duration: 20 },
+      { index: 3, ply: 4, moveNumber: 2, color: "b", san: "Nc6", clkAfter: 150, duration: 10 },
+      { index: 4, ply: 5, moveNumber: 3, color: "w", san: "Bb5", clkAfter: 145, duration: 5 },
+      { index: 5, ply: 6, moveNumber: 3, color: "b", san: "a6", clkAfter: 140, duration: 10 },
+    ];
+    const bounceCurve = buildClockCurveData(bounceMoves, 180, { userColor: "w" });
+    expect(bounceCurve.leadBands).toHaveLength(2);
+    expect(bounceCurve.leadBands[0].kind).toBe("ahead");
+    expect(bounceCurve.leadBands[0].points.map((p) => p.stateIndex)).toEqual([0, 2, 4]);
+    expect(bounceCurve.leadBands[1].kind).toBe("ahead");
+    expect(bounceCurve.leadBands[1].points.map((p) => p.stateIndex)).toEqual([4, 6]);
+
+    const flatMoves = [
+      { index: 0, ply: 1, moveNumber: 1, color: "w", san: "e4", clkAfter: 170, duration: 10 },
+      { index: 1, ply: 2, moveNumber: 1, color: "b", san: "e5", clkAfter: 170, duration: 10 },
+      { index: 2, ply: 3, moveNumber: 2, color: "w", san: "Nf3", clkAfter: 160, duration: 10 },
+      { index: 3, ply: 4, moveNumber: 2, color: "b", san: "Nc6", clkAfter: 160, duration: 10 },
+    ];
+    const flatCurve = buildClockCurveData(flatMoves, 180, { userColor: "w" });
+    expect(flatCurve.leadBands).toEqual([]);
+  });
+
+  test("buildClockCurveData reflects userColor='b' perspective in leadBands", () => {
+    const moves = [
+      { index: 0, ply: 1, moveNumber: 1, color: "w", san: "e4", clkAfter: 160, duration: 20 },
+      { index: 1, ply: 2, moveNumber: 1, color: "b", san: "e5", clkAfter: 175, duration: 5 },
+    ];
+    const curve = buildClockCurveData(moves, 180, { userColor: "b" });
+    expect(curve.leadBands).toHaveLength(1);
+    expect(curve.leadBands[0].kind).toBe("ahead");
+    expect(curve.leadBands[0].points).toEqual([
+      { stateIndex: 0, userSec: 180, oppSec: 180 },
+      { stateIndex: 2, userSec: 175, oppSec: 160 },
+    ]);
+  });
 });
 
 

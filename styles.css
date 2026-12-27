@@ -221,6 +221,13 @@ select {
   background: #f9fbfd;
   padding: 8px 12px;
   font-size: 0.84rem;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.clock-curve-scrubbing {
+  user-select: none;
 }
 
 .clock-curve-header {
@@ -230,6 +237,7 @@ select {
   flex-wrap: wrap;
   gap: 6px 12px;
   margin-bottom: 4px;
+  min-width: 0;
 }
 
 .clock-curve-title-group {
@@ -280,7 +288,8 @@ select {
   font-size: 0.8rem;
   color: #334155;
   margin-left: auto;
-  white-space: nowrap;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .clock-curve-svg {
@@ -1145,6 +1154,10 @@ select {
   .move-time {
     text-align: right;
     margin-left: auto;
+  }
+
+  .clock-curve-readout {
+    margin-left: 0;
   }
 }
 

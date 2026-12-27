@@ -863,5 +863,303 @@ describe("clock curve state mapping and interactive controller integration", () 
     el("gamesSelect").trigger("change");
     expect(curveCard.style.display).toBe("none");
   });
+
+  test("handles dynamic viewBox, ResizeObserver, H:MM:SS margin, rAF flush/cancel, touch/right-click ignore, keyboard slider, clock gaps, spectator labels, and consistent delta rounding", async () => {
+    function makeNode(tag) {
+      const listeners = {};
+      return {
+        tag,
+        children: [],
+        style: {},
+        dataset: {},
+        attributes: {},
+        value: "",
+        checked: false,
+        disabled: false,
+        textContent: "",
+        _rect: { left: 0, top: 0, right: 600, bottom: 104, width: 600, height: 104 },
+        _innerHTML: "",
+        get innerHTML() {
+          return this._innerHTML;
+        },
+        set innerHTML(v) {
+          this._innerHTML = v;
+          if (!v) this.children = [];
+        },
+        classList: {
+          classes: new Set(),
+          add(...cls) {
+            cls.forEach((c) => this.classes.add(c));
+          },
+          remove(...cls) {
+            cls.forEach((c) => this.classes.delete(c));
+          },
+          toggle(c, force) {
+            if (force === undefined ? !this.classes.has(c) : force) this.classes.add(c);
+            else this.classes.delete(c);
+          },
+        },
+        appendChild(c) {
+          if (c && c.isFragment) {
+            this.children.push(...c.children);
+          } else {
+            this.children.push(c);
+          }
+        },
+        setAttribute(k, v) {
+          this.attributes[k] = v;
+        },
+        removeAttribute(k) {
+          delete this.attributes[k];
+        },
+        addEventListener(type, fn) {
+          (listeners[type] ||= []).push(fn);
+        },
+        removeEventListener(type, fn) {
+          if (!listeners[type]) return;
+          listeners[type] = listeners[type].filter((f) => f !== fn);
+        },
+        trigger(type, ev = {}) {
+          (listeners[type] || []).forEach((fn) => fn(ev));
+        },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        getBoundingClientRect() {
+          return this._rect;
+        },
+        focus: jest.fn(),
+      };
+    }
+
+    const elements = {};
+    const el = (id) => (elements[id] ||= makeNode(id === "gamesSelect" ? "select" : "div"));
+    el("showAfterMoveCheckbox").checked = false;
+    el("timeClassFilter").value = "all";
+
+    const winListeners = {};
+    const docListeners = {};
+    let nextRafId = 1;
+    const rafCallbacks = new Map();
+    const requestAnimationFrameMock = jest.fn((cb) => {
+      const id = nextRafId++;
+      rafCallbacks.set(id, cb);
+      return id;
+    });
+    const cancelAnimationFrameMock = jest.fn((id) => {
+      rafCallbacks.delete(id);
+    });
+
+    let roCallback = null;
+    const roDisconnect = jest.fn();
+    class MockResizeObserver {
+      constructor(cb) {
+        roCallback = cb;
+      }
+      observe() {}
+      disconnect() {
+        roDisconnect();
+      }
+    }
+
+    const bodyNode = makeNode("body");
+    const utilsSource = fs.readFileSync(path.join(repoRoot, "utils.js"), "utf8");
+    const boardSource = fs.readFileSync(path.join(repoRoot, "board.js"), "utf8");
+
+    const context = vm.createContext({
+      Chess,
+      fetch: jest.fn(async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ archives: ["https://api.chess.com/pub/player/alice/games/2026/08"] }),
+      })),
+      document: {
+        body: bodyNode,
+        getElementById: el,
+        createElement: makeNode,
+        createElementNS: (_ns, tag) => makeNode(tag),
+        createDocumentFragment: () => ({
+          isFragment: true,
+          children: [],
+          appendChild(c) {
+            this.children.push(c);
+          },
+        }),
+        querySelectorAll: () => [],
+        addEventListener(type, fn) {
+          (docListeners[type] ||= []).push(fn);
+        },
+        removeEventListener(type, fn) {
+          if (!docListeners[type]) return;
+          docListeners[type] = docListeners[type].filter((f) => f !== fn);
+        },
+      },
+      window: {
+        innerWidth: 1024,
+        innerHeight: 768,
+        scrollY: 0,
+        scrollTo: jest.fn(),
+        location: { pathname: "/index.html", search: "?user=spectator", hash: "" },
+        history: { replaceState: jest.fn() },
+        addEventListener(type, fn) {
+          (winListeners[type] ||= []).push(fn);
+        },
+        removeEventListener(type, fn) {
+          if (!winListeners[type]) return;
+          winListeners[type] = winListeners[type].filter((f) => f !== fn);
+        },
+      },
+      requestAnimationFrame: requestAnimationFrameMock,
+      cancelAnimationFrame: cancelAnimationFrameMock,
+      ResizeObserver: MockResizeObserver,
+      URLSearchParams,
+      URL,
+      console,
+    });
+
+    vm.runInContext(utilsSource, context);
+    vm.runInContext(boardSource, context);
+    context.el = el;
+    context.createCachedArchiveFetch = (fn) => fn;
+    context.ensureCurrentMonthArchive = (a) => a;
+    context.loadRecentGamesFromArchives = jest.fn(async () => ({
+      games: [
+        // Game 0: 1h+ time control, spectator perspective, rounding edge (179.4 vs 178.6 after move 2), plus null clock gap on move 2
+        {
+          time_class: "rapid",
+          end_time: 1700000200,
+          url: "https://www.chess.com/game/live/501",
+          white: { username: "playerW", rating: 1600, result: "win" },
+          black: { username: "playerB", rating: 1590, result: "resigned" },
+          pgn: '[TimeControl "3600"]\n\n1. e4 {[%clk 0:59:50]} e5 {[%clk 0:59:45]} 2. Nf3 Nc6 {[%clk 0:59:30]} 3. Bb5 {[%clk 0:02:59.4]} a6 {[%clk 0:02:58.6]} 4. Ba4 {[%clk 0:02:50]} Nf6 {[%clk 0:02:40]} 5. O-O {[%clk 0:02:35]} Be7 {[%clk 0:02:30]} 6. Re1 {[%clk 0:02:20]} b5 {[%clk 0:02:15]} 1-0',
+        },
+        // Game 1: fewer than 2 finite clocks (<2 clocks hides #clockCurveCard)
+        {
+          time_class: "blitz",
+          end_time: 1700000100,
+          url: "https://www.chess.com/game/live/502",
+          white: { username: "playerW", result: "win" },
+          black: { username: "playerB", result: "resigned" },
+          pgn: '[TimeControl "180"]\n\n1. e4 {[%clk 0:02:58]} e5 1-0',
+        },
+      ],
+      archivesLoaded: 1,
+      droppedLatestArchive: false,
+      failedArchives: [],
+      rateLimited: false,
+    }));
+
+    vm.runInContext(appJs, context);
+    await new Promise((r) => setTimeout(r, 20));
+
+    const curveCard = el("clockCurveCard");
+    expect(curveCard.style.display).not.toBe("none");
+
+    function findAll(node, pred, out = []) {
+      if (!node) return out;
+      if (pred(node)) out.push(node);
+      (node.children || []).forEach((c) => findAll(c, pred, out));
+      return out;
+    }
+
+    const svg = findAll(curveCard, (n) => n.tag === "svg")[0];
+    expect(svg.attributes.preserveAspectRatio).toBeUndefined();
+    expect(svg.attributes["aria-orientation"]).toBe("horizontal");
+    // 1:00:00 label ("01:00:00", len 8) widens leftMargin to 62
+    expect(svg.attributes.viewBox).toBe("0 0 600 104");
+    const playhead = () => findAll(svg, (n) => n.attributes.class === "clock-curve-playhead")[0];
+    expect(playhead().attributes.x1).toBe("62.00");
+
+    // Spectator labels ("White" / "Black") and gap segments (>1 userSegments path)
+    const readout = findAll(curveCard, (n) => n.className === "clock-curve-readout")[0];
+    expect(readout.textContent).toContain("Start — White 01:00:00 · Black 01:00:00");
+    expect(findAll(svg, (n) => n.attributes.class === "clock-curve-line-user")).toHaveLength(2);
+
+    // At state 3 (after 2. Nf3 without %clk), White clock is null -> userDot hidden
+    el("nextMoveBtn").trigger("click");
+    el("nextMoveBtn").trigger("click");
+    el("nextMoveBtn").trigger("click");
+    expect(vm.runInContext("selectedMoveIndex", context)).toBe(3);
+    const userDot = () => findAll(svg, (n) => n.attributes.class === "clock-curve-dot-user")[0];
+    expect(userDot().style.display).toBe("none");
+
+    // At state 6 (after 3... a6: 179.4 vs 178.6 -> both round to 2:59), delta is 0 -> no (+0:01) contradiction
+    el("nextMoveBtn").trigger("click");
+    el("nextMoveBtn").trigger("click");
+    el("nextMoveBtn").trigger("click");
+    expect(vm.runInContext("selectedMoveIndex", context)).toBe(6);
+    expect(readout.textContent).toBe("After 3… a6 — White 2:59 · Black 2:59");
+
+    // ResizeObserver updates viewBox width and repositions playhead without preserveAspectRatio="none"
+    svg._rect = { left: 0, top: 0, right: 800, bottom: 104, width: 800, height: 104 };
+    roCallback([{ contentRect: { width: 800, height: 104 } }]);
+    expect(svg.attributes.viewBox).toBe("0 0 800 104");
+    expect(Number(playhead().attributes.x1)).toBeCloseTo(425, 1);
+
+    // Keyboard slider navigation: ArrowUp/ArrowDown/PageUp/PageDown/Home/End with stopPropagation
+    const stopProp = jest.fn();
+    svg.trigger("keydown", { key: "ArrowUp", preventDefault: jest.fn(), stopPropagation: stopProp });
+    expect(vm.runInContext("selectedMoveIndex", context)).toBe(7);
+    expect(stopProp).toHaveBeenCalledTimes(1);
+    svg.trigger("keydown", { key: "ArrowDown", preventDefault: jest.fn(), stopPropagation: stopProp });
+    expect(vm.runInContext("selectedMoveIndex", context)).toBe(6);
+    svg.trigger("keydown", { key: "PageUp", preventDefault: jest.fn(), stopPropagation: stopProp });
+    expect(vm.runInContext("selectedMoveIndex", context)).toBe(12);
+    svg.trigger("keydown", { key: "PageDown", preventDefault: jest.fn(), stopPropagation: stopProp });
+    expect(vm.runInContext("selectedMoveIndex", context)).toBe(2);
+    svg.trigger("keydown", { key: "End", preventDefault: jest.fn(), stopPropagation: stopProp });
+    expect(vm.runInContext("selectedMoveIndex", context)).toBe(12);
+    svg.trigger("keydown", { key: "Home", preventDefault: jest.fn(), stopPropagation: stopProp });
+    expect(vm.runInContext("selectedMoveIndex", context)).toBe(0);
+
+    // Touch and right-click pointerdown are ignored
+    svg.trigger("pointerdown", { pointerType: "touch", button: 0, clientX: 788 });
+    svg.trigger("pointerdown", { pointerType: "mouse", button: 2, clientX: 788 });
+    expect((winListeners.pointermove || []).length).toBe(0);
+    expect(vm.runInContext("selectedMoveIndex", context)).toBe(0);
+
+    // Mouse click does NOT double-redraw board (pointerdown jumps once; subsequent click at same coordinate skips redraw)
+    const origDrawBoard = context.drawBoard;
+    const drawBoardSpy = jest.fn((...args) => origDrawBoard(...args));
+    context.drawBoard = drawBoardSpy;
+
+    svg.trigger("pointerdown", { pointerType: "mouse", button: 0, pointerId: 7, clientX: 788 });
+    expect(bodyNode.classList.classes.has("clock-curve-scrubbing")).toBe(true);
+    expect(vm.runInContext("selectedMoveIndex", context)).toBe(12);
+    expect(drawBoardSpy).toHaveBeenCalledTimes(1);
+
+    // Pending rAF throttles pointermove and flushes final release position on pointerup outside SVG
+    (winListeners.pointermove || []).forEach((fn) => fn({ pointerId: 7, buttons: 1, clientX: -50 }));
+    expect(requestAnimationFrameMock).toHaveBeenCalledTimes(1);
+    expect(vm.runInContext("selectedMoveIndex", context)).toBe(12); // deferred until rAF or pointerup
+
+    (winListeners.pointerup || []).forEach((fn) => fn({ type: "pointerup", pointerId: 7, clientX: -50 }));
+    expect(vm.runInContext("selectedMoveIndex", context)).toBe(0); // out-of-bounds left clamped to 0 & flushed!
+    expect(cancelAnimationFrameMock).toHaveBeenCalledTimes(1);
+    expect(bodyNode.classList.classes.has("clock-curve-scrubbing")).toBe(false);
+    expect((winListeners.pointermove || []).length).toBe(0);
+
+    // Click after pointerup at same coordinate does NOT trigger a redundant board redraw
+    drawBoardSpy.mockClear();
+    svg.trigger("click", { clientX: -50 });
+    expect(drawBoardSpy).not.toHaveBeenCalled();
+
+    // pointercancel cancels pending rAF WITHOUT flushing pendingClientX
+    svg.trigger("pointerdown", { pointerType: "mouse", button: 0, pointerId: 8, clientX: 62 });
+    (winListeners.pointermove || []).forEach((fn) => fn({ pointerId: 8, buttons: 1, clientX: 788 }));
+    (winListeners.pointercancel || []).forEach((fn) => fn({ type: "pointercancel", pointerId: 8 }));
+    expect(vm.runInContext("selectedMoveIndex", context)).toBe(0);
+    expect((winListeners.pointermove || []).length).toBe(0);
+
+    // Switching games mid-drag cleans up active scrub + disconnects ResizeObserver, and <2 finite clocks hides card
+    svg.trigger("pointerdown", { pointerType: "mouse", button: 0, pointerId: 9, clientX: 62 });
+    (winListeners.pointermove || []).forEach((fn) => fn({ pointerId: 9, buttons: 1, clientX: 788 }));
+    el("gamesSelect").value = "1";
+    el("gamesSelect").trigger("change");
+    expect(roDisconnect).toHaveBeenCalledTimes(1);
+    expect((winListeners.pointermove || []).length).toBe(0);
+    expect(bodyNode.classList.classes.has("clock-curve-scrubbing")).toBe(false);
+    expect(curveCard.style.display).toBe("none");
+  });
 });
+
 
