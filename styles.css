@@ -214,6 +214,183 @@ select {
   margin-bottom: 0;
 }
 
+/* Interactive dual-clock burn & time-lead curve */
+.clock-curve-card {
+  border: 1px solid #e0e4ea;
+  border-radius: 8px;
+  background: #f9fbfd;
+  padding: 8px 12px;
+  font-size: 0.84rem;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.clock-curve-scrubbing {
+  user-select: none;
+}
+
+.clock-curve-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-bottom: 4px;
+  min-width: 0;
+}
+
+.clock-curve-title-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  min-width: 0;
+}
+
+.clock-curve-title {
+  font-weight: 600;
+  color: #222;
+}
+
+.clock-curve-legend {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 0.78rem;
+  color: #475569;
+}
+
+.clock-curve-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.clock-curve-swatch-user {
+  display: inline-block;
+  width: 14px;
+  height: 0;
+  border-top: 2px solid #0b6bcb;
+}
+
+.clock-curve-swatch-opp {
+  display: inline-block;
+  width: 14px;
+  height: 0;
+  border-top: 2px dashed #64748b;
+}
+
+.clock-curve-readout {
+  font-variant-numeric: tabular-nums;
+  font-size: 0.8rem;
+  color: #334155;
+  margin-left: auto;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.clock-curve-svg {
+  display: block;
+  width: 100%;
+  height: 104px;
+  cursor: pointer;
+  touch-action: pan-y;
+  user-select: none;
+  outline: none;
+}
+
+.clock-curve-svg:focus-visible {
+  outline: 2px solid #005fcc;
+  border-radius: 4px;
+}
+
+.clock-curve-grid-line {
+  stroke: #e2e8f0;
+  stroke-width: 1;
+}
+
+.clock-curve-axis-label {
+  fill: #64748b;
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.clock-curve-trouble-line {
+  stroke: #c62828;
+  stroke-opacity: 0.55;
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+
+.clock-curve-trouble-label {
+  fill: #b91c1c;
+  font-size: 9px;
+  opacity: 0.85;
+}
+
+.clock-curve-band-ahead {
+  fill: rgba(11, 107, 203, 0.14);
+  stroke: none;
+}
+
+.clock-curve-band-behind {
+  fill: rgba(198, 40, 40, 0.14);
+  stroke: none;
+}
+
+.clock-curve-line-user {
+  fill: none;
+  stroke: #0b6bcb;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.clock-curve-line-opp {
+  fill: none;
+  stroke: #64748b;
+  stroke-width: 1.75;
+  stroke-dasharray: 4 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.clock-curve-longest-user {
+  fill: #fff;
+  stroke: #0b6bcb;
+  stroke-width: 1.75;
+}
+
+.clock-curve-longest-opp {
+  fill: #fff;
+  stroke: #64748b;
+  stroke-width: 1.75;
+}
+
+.clock-curve-playhead {
+  stroke: #111827;
+  stroke-opacity: 0.7;
+  stroke-width: 1.25;
+  pointer-events: none;
+}
+
+.clock-curve-dot-user {
+  fill: #0b6bcb;
+  stroke: #fff;
+  stroke-width: 1.5;
+  pointer-events: none;
+}
+
+.clock-curve-dot-opp {
+  fill: #64748b;
+  stroke: #fff;
+  stroke-width: 1.5;
+  pointer-events: none;
+}
+
 .stats-side {
   display: flex;
   flex-direction: column;
@@ -977,6 +1154,10 @@ select {
   .move-time {
     text-align: right;
     margin-left: auto;
+  }
+
+  .clock-curve-readout {
+    margin-left: 0;
   }
 }
 

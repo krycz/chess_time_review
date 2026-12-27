@@ -15,6 +15,7 @@ let sessionArchivesLoaded = 0;
 let sessionUsername = "";
 let sessionGeneration = 0;
 let pendingDeepLinkGameId = "";
+let clockCurveUi = null;
 
 const MIN_GAMES_TO_LOAD = 6;
 const MAX_ARCHIVES_TO_LOAD = 4; // current month + up to 3 previous months
@@ -49,6 +50,22 @@ function getMinStepIndex() {
   // In "after move" mode, index -1 represents the starting board before move 1.
   // In "before move" mode, index 0 already shows the starting board before move 1.
   return isShowAfterMoveEnabled() ? -1 : 0;
+}
+
+function getSelectedCurveStateIndex(moveIdx, totalMoves, showAfter) {
+  const maxPlies = Math.max(0, Number.isFinite(totalMoves) ? totalMoves : 0);
+  const raw = showAfter ? moveIdx + 1 : moveIdx;
+  if (!Number.isFinite(raw)) return 0;
+  return Math.max(0, Math.min(maxPlies, raw));
+}
+
+function curveStateIndexToMoveIndex(stateIdx, totalMoves, showAfter) {
+  const maxPlies = Math.max(0, Number.isFinite(totalMoves) ? totalMoves : 0);
+  const s = Number.isFinite(stateIdx) ? stateIdx : 0;
+  if (showAfter) {
+    return Math.max(-1, Math.min(maxPlies - 1, s - 1));
+  }
+  return Math.max(0, Math.min(maxPlies, s));
 }
 
 // Precompute N+1 board snapshots and move coordinates once per selected game so stepping moves is O(1).
@@ -118,8 +135,7 @@ function precomputeGamePositions(ChessCtor, pgn, moves, initTimeSec) {
 function buildPlayerInfoForClocks(clocks) {
   const perspective = getGamePerspective(currentGame, sessionUsername || (el("username") && el("username").value));
   const isDaily = Boolean(currentGame && currentGame.time_class === "daily");
-  const isBullet = Boolean(currentGame && currentGame.time_class === "bullet");
-  const lowThreshold = isBullet ? 10 : 30;
+  const lowThreshold = getTroubleThresholdSec(currentGame);
   const hasAnyClock = flatMoves.some((m) => m.clkAfter != null);
   return {
     w: {
@@ -319,6 +335,595 @@ function frameViewerStageOnMobile() {
   window.scrollTo({ top: targetY, behavior });
 }
 
+function updateClockCurveSelection() {
+  if (!clockCurveUi) return;
+  const {
+    curveData,
+    plot,
+    playheadLine,
+    userDot,
+    oppDot,
+    readoutEl,
+    svg,
+    userReadoutLabel,
+    oppReadoutLabel,
+  } = clockCurveUi;
+
+  const stateIdx = getSelectedCurveStateIndex(
+    selectedMoveIndex,
+    flatMoves.length,
+    isShowAfterMoveEnabled()
+  );
+  const state = curveData.states[stateIdx] || curveData.states[0];
+  const plotWidth = Math.max(1, plot.right - plot.left);
+  const plotHeight = Math.max(1, plot.bottom - plot.top);
+  const x = plot.left + (state.stateIndex / Math.max(1, curveData.totalPlies)) * plotWidth;
+  const xStr = x.toFixed(2);
+
+  playheadLine.setAttribute("x1", xStr);
+  playheadLine.setAttribute("x2", xStr);
+
+  if (Number.isFinite(state.userSec)) {
+    const uy = plot.bottom - (Math.max(0, Math.min(curveData.yMax, state.userSec)) / curveData.yMax) * plotHeight;
+    userDot.setAttribute("cx", xStr);
+    userDot.setAttribute("cy", uy.toFixed(2));
+    userDot.style.display = "";
+  } else {
+    userDot.style.display = "none";
+  }
+
+  if (Number.isFinite(state.oppSec)) {
+    const oy = plot.bottom - (Math.max(0, Math.min(curveData.yMax, state.oppSec)) / curveData.yMax) * plotHeight;
+    oppDot.setAttribute("cx", xStr);
+    oppDot.setAttribute("cy", oy.toFixed(2));
+    oppDot.style.display = "";
+  } else {
+    oppDot.style.display = "none";
+  }
+
+  let posLabel = "Start";
+  if (state.stateIndex > 0) {
+    const movePrefix = state.colorMoved === "w" ? `${state.moveNumber}.` : `${state.moveNumber}…`;
+    const sanPart = state.san ? ` ${state.san}` : "";
+    posLabel = `After ${movePrefix}${sanPart}`;
+  }
+  const uStr = Number.isFinite(state.userSec) ? fmtSeconds(state.userSec) : "--:--";
+  const oStr = Number.isFinite(state.oppSec) ? fmtSeconds(state.oppSec) : "--:--";
+  let deltaStr = "";
+  if (Number.isFinite(state.userSec) && Number.isFinite(state.oppSec)) {
+    const roundedLead = Math.round(state.userSec) - Math.round(state.oppSec);
+    if (roundedLead !== 0) {
+      const sign = roundedLead > 0 ? "+" : "-";
+      deltaStr = ` (${sign}${fmtSeconds(Math.abs(roundedLead))})`;
+    }
+  }
+  const readoutText = `${posLabel} — ${userReadoutLabel} ${uStr} · ${oppReadoutLabel} ${oStr}${deltaStr}`;
+  readoutEl.textContent = readoutText;
+  svg.setAttribute("aria-valuenow", String(state.stateIndex));
+  svg.setAttribute("aria-valuetext", readoutText);
+}
+
+function renderClockCurveCard() {
+  if (clockCurveUi && typeof clockCurveUi.cleanup === "function") {
+    clockCurveUi.cleanup();
+  }
+  clockCurveUi = null;
+
+  const card = el("clockCurveCard");
+  if (!card) return;
+  card.innerHTML = "";
+
+  if (!currentGame || !flatMoves || flatMoves.length === 0) {
+    card.style.display = "none";
+    return;
+  }
+
+  const isDaily = currentGame.time_class === "daily";
+  const troubleThresholdSec = getTroubleThresholdSec(currentGame);
+  const curveData = buildClockCurveData(flatMoves, initialTimeSeconds, {
+    userColor,
+    isDaily,
+    troubleThresholdSec,
+  });
+
+  if (!curveData) {
+    card.style.display = "none";
+    return;
+  }
+
+  const perspective = getGamePerspective(currentGame, sessionUsername || (el("username") && el("username").value));
+  const userName = userColor === "b" ? perspective.black : perspective.white;
+  const oppName = userColor === "b" ? perspective.white : perspective.black;
+  const userDisplay = perspective.myColor ? userName : (userName || "White");
+  const oppDisplay = perspective.myColor ? oppName : (oppName || "Black");
+  const userReadoutLabel = perspective.myColor ? "You" : (userColor === "b" ? "Black" : "White");
+  const oppReadoutLabel = perspective.myColor ? "Opp" : (userColor === "b" ? "White" : "Black");
+
+  const header = document.createElement("div");
+  header.className = "clock-curve-header";
+
+  const titleGroup = document.createElement("div");
+  titleGroup.className = "clock-curve-title-group";
+
+  const titleEl = document.createElement("span");
+  titleEl.className = "clock-curve-title";
+  titleEl.textContent = "Clock timeline";
+  titleGroup.appendChild(titleEl);
+
+  const legend = document.createElement("div");
+  legend.className = "clock-curve-legend";
+
+  const userLegItem = document.createElement("span");
+  userLegItem.className = "clock-curve-legend-item";
+  const userSwatch = document.createElement("span");
+  userSwatch.className = "clock-curve-swatch-user";
+  userSwatch.setAttribute("aria-hidden", "true");
+  const userLegText = document.createElement("span");
+  userLegText.textContent = userDisplay;
+  userLegItem.appendChild(userSwatch);
+  userLegItem.appendChild(userLegText);
+
+  const oppLegItem = document.createElement("span");
+  oppLegItem.className = "clock-curve-legend-item";
+  const oppSwatch = document.createElement("span");
+  oppSwatch.className = "clock-curve-swatch-opp";
+  oppSwatch.setAttribute("aria-hidden", "true");
+  const oppLegText = document.createElement("span");
+  oppLegText.textContent = oppDisplay;
+  oppLegItem.appendChild(oppSwatch);
+  oppLegItem.appendChild(oppLegText);
+
+  legend.appendChild(userLegItem);
+  legend.appendChild(oppLegItem);
+  titleGroup.appendChild(legend);
+  header.appendChild(titleGroup);
+
+  const readoutEl = document.createElement("span");
+  readoutEl.className = "clock-curve-readout";
+  header.appendChild(readoutEl);
+  card.appendChild(header);
+
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  const SVG_HEIGHT = 104;
+  const yMaxLabel = fmtSeconds(curveData.yMax);
+  const leftMargin = Math.max(42, Math.min(88, 14 + yMaxLabel.length * 6));
+
+  function createSvgNode(tag, attrs) {
+    const node = document.createElementNS(SVG_NS, tag);
+    if (attrs) {
+      for (const [k, v] of Object.entries(attrs)) {
+        node.setAttribute(k, String(v));
+      }
+    }
+    return node;
+  }
+
+  const svg = createSvgNode("svg", {
+    class: "clock-curve-svg",
+    viewBox: `0 0 600 ${SVG_HEIGHT}`,
+    tabindex: "0",
+    role: "slider",
+    "aria-orientation": "horizontal",
+    "aria-label": "Game clock progression",
+    "aria-valuemin": "0",
+    "aria-valuemax": String(curveData.totalPlies),
+  });
+  card.appendChild(svg);
+  card.style.display = "";
+
+  function measureSvgWidth() {
+    if (typeof svg.clientWidth === "number" && svg.clientWidth > 0) {
+      return Math.max(180, Math.round(svg.clientWidth));
+    }
+    if (typeof svg.getBoundingClientRect === "function") {
+      const rect = svg.getBoundingClientRect();
+      if (rect && rect.width > 0) {
+        return Math.max(180, Math.round(rect.width));
+      }
+    }
+    return 600;
+  }
+
+  let activeScrubCleanup = null;
+  let resizeObserver = null;
+
+  clockCurveUi = {
+    svg,
+    svgWidth: 600,
+    playheadLine: null,
+    userDot: null,
+    oppDot: null,
+    readoutEl,
+    curveData,
+    plot: { left: leftMargin, right: 588, top: 10, bottom: SVG_HEIGHT - 20 },
+    userReadoutLabel,
+    oppReadoutLabel,
+    cleanup() {
+      if (activeScrubCleanup) {
+        activeScrubCleanup();
+        activeScrubCleanup = null;
+      }
+      if (resizeObserver && typeof resizeObserver.disconnect === "function") {
+        resizeObserver.disconnect();
+        resizeObserver = null;
+      }
+      if (typeof document !== "undefined" && document.body && document.body.classList) {
+        document.body.classList.remove("clock-curve-scrubbing");
+      }
+    },
+  };
+
+  function drawCurveGeometry(svgWidth) {
+    const plot = {
+      left: leftMargin,
+      right: Math.max(leftMargin + 40, svgWidth - 12),
+      top: 10,
+      bottom: SVG_HEIGHT - 20,
+    };
+    const plotWidth = plot.right - plot.left;
+    const plotHeight = plot.bottom - plot.top;
+
+    function xOf(stateIndex) {
+      return plot.left + (stateIndex / Math.max(1, curveData.totalPlies)) * plotWidth;
+    }
+
+    function yOf(sec) {
+      const clamped = Math.max(0, Math.min(curveData.yMax, sec));
+      return plot.bottom - (clamped / curveData.yMax) * plotHeight;
+    }
+
+    svg.innerHTML = "";
+    svg.setAttribute("viewBox", `0 0 ${svgWidth} ${SVG_HEIGHT}`);
+
+    // Y-axis gridlines and tick labels
+    const yTicks = [
+      { sec: curveData.yMax, label: yMaxLabel },
+      { sec: curveData.yMax / 2, label: fmtSeconds(curveData.yMax / 2) },
+      { sec: 0, label: "0:00" },
+    ];
+    for (const tick of yTicks) {
+      const yStr = yOf(tick.sec).toFixed(2);
+      svg.appendChild(createSvgNode("line", {
+        class: "clock-curve-grid-line",
+        x1: plot.left,
+        x2: plot.right,
+        y1: yStr,
+        y2: yStr,
+        "vector-effect": "non-scaling-stroke",
+      }));
+      const labelEl = createSvgNode("text", {
+        class: "clock-curve-axis-label",
+        x: plot.left - 4,
+        y: yStr,
+        "text-anchor": "end",
+        "dominant-baseline": "middle",
+      });
+      labelEl.textContent = tick.label;
+      svg.appendChild(labelEl);
+    }
+
+    // X-axis move labels
+    const xLabelY = plot.bottom + 14;
+    const startLabel = createSvgNode("text", {
+      class: "clock-curve-axis-label",
+      x: plot.left,
+      y: xLabelY,
+      "text-anchor": "start",
+    });
+    startLabel.textContent = "Start";
+    svg.appendChild(startLabel);
+
+    if (curveData.totalPlies >= 4) {
+      const midStateIdx = Math.round(curveData.totalPlies / 2);
+      const midState = curveData.states[midStateIdx];
+      const midMoveNo = (midState && midState.moveNumber) || Math.ceil(midStateIdx / 2);
+      const midLabel = createSvgNode("text", {
+        class: "clock-curve-axis-label",
+        x: xOf(midStateIdx).toFixed(2),
+        y: xLabelY,
+        "text-anchor": "middle",
+      });
+      midLabel.textContent = `Move ${midMoveNo}`;
+      svg.appendChild(midLabel);
+    }
+
+    const endState = curveData.states[curveData.totalPlies];
+    const endMoveNo = (endState && endState.moveNumber) || Math.ceil(curveData.totalPlies / 2);
+    const endLabel = createSvgNode("text", {
+      class: "clock-curve-axis-label",
+      x: plot.right,
+      y: xLabelY,
+      "text-anchor": "end",
+    });
+    endLabel.textContent = `Move ${endMoveNo}`;
+    svg.appendChild(endLabel);
+
+    // Time-trouble threshold line
+    if (curveData.showTroubleLine) {
+      const troubleY = yOf(curveData.troubleThresholdSec);
+      const troubleYStr = troubleY.toFixed(2);
+      svg.appendChild(createSvgNode("line", {
+        class: "clock-curve-trouble-line",
+        x1: plot.left,
+        x2: plot.right,
+        y1: troubleYStr,
+        y2: troubleYStr,
+        "vector-effect": "non-scaling-stroke",
+      }));
+      const troubleLabel = createSvgNode("text", {
+        class: "clock-curve-trouble-label",
+        x: plot.right - 2,
+        y: (troubleY - 3).toFixed(2),
+        "text-anchor": "end",
+      });
+      troubleLabel.textContent = `≤${curveData.troubleThresholdSec}s`;
+      svg.appendChild(troubleLabel);
+    }
+
+    // Sawtooth-free lead bands
+    for (const band of curveData.leadBands) {
+      if (!band.points || band.points.length < 2) continue;
+      const upper = band.points.map((p, idx) =>
+        `${idx === 0 ? "M" : "L"}${xOf(p.stateIndex).toFixed(2)} ${yOf(p.userSec).toFixed(2)}`
+      );
+      const lower = band.points.slice().reverse().map((p) =>
+        `L${xOf(p.stateIndex).toFixed(2)} ${yOf(p.oppSec).toFixed(2)}`
+      );
+      svg.appendChild(createSvgNode("path", {
+        class: band.kind === "ahead" ? "clock-curve-band-ahead" : "clock-curve-band-behind",
+        d: `${upper.join(" ")} ${lower.join(" ")} Z`,
+      }));
+    }
+
+    // Opponent and user clock polylines
+    function appendLineSegments(segments, className) {
+      for (const seg of segments) {
+        if (!seg || seg.length === 0) continue;
+        let d;
+        if (seg.length === 1) {
+          const x = xOf(seg[0].stateIndex).toFixed(2);
+          const y = yOf(seg[0].sec).toFixed(2);
+          d = `M${x} ${y} L${(Number(x) + 0.01).toFixed(2)} ${y}`;
+        } else {
+          d = seg.map((pt, idx) =>
+            `${idx === 0 ? "M" : "L"}${xOf(pt.stateIndex).toFixed(2)} ${yOf(pt.sec).toFixed(2)}`
+          ).join(" ");
+        }
+        svg.appendChild(createSvgNode("path", {
+          class: className,
+          d,
+          "vector-effect": "non-scaling-stroke",
+        }));
+      }
+    }
+
+    appendLineSegments(curveData.oppSegments, "clock-curve-line-opp");
+    appendLineSegments(curveData.userSegments, "clock-curve-line-user");
+
+    // Longest-think markers
+    function appendLongestMarker(marker, className, sideLabel) {
+      if (!marker) return;
+      const circle = createSvgNode("circle", {
+        class: className,
+        cx: xOf(marker.stateIndex).toFixed(2),
+        cy: yOf(marker.sec).toFixed(2),
+        r: "3.5",
+        "vector-effect": "non-scaling-stroke",
+      });
+      const title = createSvgNode("title");
+      const prefix = marker.color === "w" ? `${marker.moveNumber}.` : `${marker.moveNumber}…`;
+      title.textContent = `Longest think (${sideLabel}): ${prefix} ${marker.san} (${fmtSeconds(marker.duration)})`;
+      circle.appendChild(title);
+      svg.appendChild(circle);
+    }
+
+    appendLongestMarker(curveData.longestOpp, "clock-curve-longest-opp", oppDisplay);
+    appendLongestMarker(curveData.longestUser, "clock-curve-longest-user", userDisplay);
+
+    // Active playhead and dots
+    const playheadLine = createSvgNode("line", {
+      class: "clock-curve-playhead",
+      x1: plot.left,
+      x2: plot.left,
+      y1: plot.top,
+      y2: plot.bottom,
+      "vector-effect": "non-scaling-stroke",
+    });
+    const oppDot = createSvgNode("circle", {
+      class: "clock-curve-dot-opp",
+      cx: plot.left,
+      cy: plot.top,
+      r: "3.75",
+      "vector-effect": "non-scaling-stroke",
+    });
+    const userDot = createSvgNode("circle", {
+      class: "clock-curve-dot-user",
+      cx: plot.left,
+      cy: plot.top,
+      r: "4",
+      "vector-effect": "non-scaling-stroke",
+    });
+
+    svg.appendChild(playheadLine);
+    svg.appendChild(oppDot);
+    svg.appendChild(userDot);
+
+    clockCurveUi.svgWidth = svgWidth;
+    clockCurveUi.plot = plot;
+    clockCurveUi.playheadLine = playheadLine;
+    clockCurveUi.oppDot = oppDot;
+    clockCurveUi.userDot = userDot;
+
+    updateClockCurveSelection();
+  }
+
+  drawCurveGeometry(measureSvgWidth());
+
+  if (typeof ResizeObserver === "function") {
+    resizeObserver = new ResizeObserver((entries) => {
+      if (!clockCurveUi || clockCurveUi.svg !== svg) return;
+      const entryWidth = entries && entries[0] && entries[0].contentRect
+        ? Math.round(entries[0].contentRect.width)
+        : measureSvgWidth();
+      const nextWidth = Math.max(180, entryWidth || 600);
+      if (nextWidth !== clockCurveUi.svgWidth) {
+        drawCurveGeometry(nextWidth);
+      }
+    });
+    resizeObserver.observe(svg);
+  }
+
+  function clientXToStateIndex(clientX) {
+    if (typeof svg.getBoundingClientRect !== "function") return 0;
+    const rect = svg.getBoundingClientRect();
+    if (!rect || !(rect.width > 0)) return 0;
+    const activeWidth = clockCurveUi ? clockCurveUi.svgWidth : 600;
+    const activePlot = clockCurveUi ? clockCurveUi.plot : { left: leftMargin, right: 588 };
+    const viewX = ((clientX - rect.left) / rect.width) * activeWidth;
+    const clampedX = Math.max(activePlot.left, Math.min(activePlot.right, viewX));
+    const frac = (clampedX - activePlot.left) / Math.max(1, activePlot.right - activePlot.left);
+    return Math.max(0, Math.min(curveData.totalPlies, Math.round(frac * curveData.totalPlies)));
+  }
+
+  function jumpToClientX(clientX) {
+    if (!Number.isFinite(clientX)) return;
+    const stateIdx = clientXToStateIndex(clientX);
+    const targetMoveIdx = curveStateIndexToMoveIndex(
+      stateIdx,
+      flatMoves.length,
+      isShowAfterMoveEnabled()
+    );
+    if (targetMoveIdx !== selectedMoveIndex) {
+      setSelectedMoveIndex(targetMoveIdx);
+    }
+  }
+
+  svg.addEventListener("click", (e) => {
+    if (!e || !Number.isFinite(e.clientX)) return;
+    jumpToClientX(e.clientX);
+  });
+
+  svg.addEventListener("keydown", (e) => {
+    if (!e || e.metaKey || e.ctrlKey || e.altKey) return;
+    const stop = () => {
+      if (typeof e.preventDefault === "function") e.preventDefault();
+      if (typeof e.stopPropagation === "function") e.stopPropagation();
+    };
+    if (e.key === "ArrowLeft" || e.key === "ArrowDown") {
+      stop();
+      stepSelectedMove(-1);
+    } else if (e.key === "ArrowRight" || e.key === "ArrowUp") {
+      stop();
+      stepSelectedMove(1);
+    } else if (e.key === "PageDown") {
+      stop();
+      stepSelectedMove(-10);
+    } else if (e.key === "PageUp") {
+      stop();
+      stepSelectedMove(10);
+    } else if (e.key === "Home") {
+      stop();
+      setSelectedMoveIndex(getMinStepIndex());
+    } else if (e.key === "End") {
+      stop();
+      setSelectedMoveIndex(getMaxStepIndex());
+    }
+  });
+
+  svg.addEventListener("pointerdown", (e) => {
+    if (!e || e.pointerType !== "mouse") return;
+    if (e.button !== undefined && e.button !== 0) return;
+    if (!Number.isFinite(e.clientX)) return;
+
+    if (activeScrubCleanup) {
+      activeScrubCleanup();
+      activeScrubCleanup = null;
+    }
+
+    if (typeof document !== "undefined" && document.body && document.body.classList) {
+      document.body.classList.add("clock-curve-scrubbing");
+    }
+
+    jumpToClientX(e.clientX);
+
+    const eventTarget =
+      typeof window !== "undefined" && typeof window.addEventListener === "function"
+        ? window
+        : (typeof document !== "undefined" && typeof document.addEventListener === "function" ? document : null);
+    if (!eventTarget) return;
+
+    let rafId = null;
+    let pendingClientX = null;
+
+    const endScrub = (endEv) => {
+      if (endEv && endEv.pointerId != null && e.pointerId != null && endEv.pointerId !== e.pointerId) {
+        return;
+      }
+      if (endEv && endEv.type === "pointerup") {
+        const finalX = Number.isFinite(endEv.clientX) ? endEv.clientX : pendingClientX;
+        if (Number.isFinite(finalX)) {
+          jumpToClientX(finalX);
+        }
+      }
+      if (rafId != null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(rafId);
+      }
+      rafId = null;
+      pendingClientX = null;
+      if (typeof document !== "undefined" && document.body && document.body.classList) {
+        document.body.classList.remove("clock-curve-scrubbing");
+      }
+      if (typeof eventTarget.removeEventListener === "function") {
+        eventTarget.removeEventListener("pointermove", onPointerMove);
+        eventTarget.removeEventListener("pointerup", endScrub);
+        eventTarget.removeEventListener("pointercancel", endScrub);
+        if (eventTarget === window) {
+          eventTarget.removeEventListener("blur", onWindowBlur);
+        }
+      }
+      if (activeScrubCleanup === endScrub) {
+        activeScrubCleanup = null;
+      }
+    };
+
+    const onPointerMove = (moveEv) => {
+      if (!moveEv || !Number.isFinite(moveEv.clientX)) return;
+      if (moveEv.pointerId != null && e.pointerId != null && moveEv.pointerId !== e.pointerId) return;
+      if (moveEv.buttons === 0) {
+        endScrub({ type: "pointerup", clientX: moveEv.clientX, pointerId: moveEv.pointerId });
+        return;
+      }
+      if (typeof requestAnimationFrame === "function") {
+        pendingClientX = moveEv.clientX;
+        if (rafId == null) {
+          rafId = requestAnimationFrame(() => {
+            rafId = null;
+            if (pendingClientX != null) {
+              const cx = pendingClientX;
+              pendingClientX = null;
+              jumpToClientX(cx);
+            }
+          });
+        }
+      } else {
+        jumpToClientX(moveEv.clientX);
+      }
+    };
+
+    const onWindowBlur = () => {
+      endScrub({ type: "pointercancel" });
+    };
+
+    activeScrubCleanup = endScrub;
+    eventTarget.addEventListener("pointermove", onPointerMove);
+    eventTarget.addEventListener("pointerup", endScrub);
+    eventTarget.addEventListener("pointercancel", endScrub);
+    if (eventTarget === window) {
+      eventTarget.addEventListener("blur", onWindowBlur);
+    }
+  });
+}
+
 function renderGameStatsCard() {
   const card = el("gameStatsCard");
   if (!card) return;
@@ -330,7 +935,7 @@ function renderGameStatsCard() {
   }
 
   const isDaily = currentGame.time_class === "daily";
-  const troubleThresholdSec = currentGame.time_class === "bullet" ? 10 : 30;
+  const troubleThresholdSec = getTroubleThresholdSec(currentGame);
   const stats = computeGameTimeStats(flatMoves, { isDaily, troubleThresholdSec });
   if (stats.w.timedMoveCount === 0 && stats.b.timedMoveCount === 0) {
     card.style.display = "none";
@@ -531,6 +1136,7 @@ function renderSelectedMove(opts) {
   updateActiveMoveRow(opts);
   updateMoveNavigation();
   renderBoardForCurrentSelection();
+  updateClockCurveSelection();
 }
 
 function setSelectedMoveIndex(index, opts) {
@@ -575,6 +1181,7 @@ function clearCurrentGameDisplay() {
   selectedMoveIndex = -1;
   displayOrientation = "w";
   renderMovesList(flatMoves);
+  renderClockCurveCard();
   renderGameStatsCard();
   updateOpenGameLink();
   updateMoveNavigation();
@@ -915,11 +1522,13 @@ function onGameSelectChange(opts) {
       game: getGameId(game),
     });
   }
+  selectedMoveIndex = flatMoves.length > 0 ? 0 : -1;
   updateOpenGameLink();
   renderMovesList(flatMoves);
+  renderClockCurveCard();
   renderGameStatsCard();
 
-  setSelectedMoveIndex(flatMoves.length > 0 ? 0 : -1);
+  setSelectedMoveIndex(selectedMoveIndex);
   if (flatMoves.length === 0) {
     setStatusMessage(el("status"), "Game loaded, but no move data was found.", false);
   } else if (precomputedGame && precomputedGame.desyncedAt >= 0) {
@@ -1042,5 +1651,7 @@ if (typeof module !== "undefined" && module.exports) {
     precomputeGamePositions,
     isTextEditableTarget,
     isShowAfterMoveEnabled,
+    getSelectedCurveStateIndex,
+    curveStateIndexToMoveIndex,
   };
 }
