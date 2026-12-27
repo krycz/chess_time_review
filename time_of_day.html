@@ -74,18 +74,19 @@
         </select>
         <p id="holidaySettingsHelp" class="settings-help small">Loads official public holidays for the selected country or region and highlights them on the timeline.</p>
         <p id="holidayStatus" class="settings-status small" role="status" aria-live="polite"></p>
-        <div class="settings-section">
-          <div class="settings-label">Activities shown</div>
+        <fieldset class="settings-section settings-fieldset">
+          <legend class="settings-label">Activities shown</legend>
           <label class="settings-checkbox">
-            <input id="includeBotsCheckbox" type="checkbox" checked />
+            <input id="includeBotsCheckbox" type="checkbox" checked aria-describedby="activitiesSettingsHelp" />
             <span>Include bot &amp; coach games</span>
           </label>
           <label class="settings-checkbox">
-            <input id="includeActivitiesCheckbox" type="checkbox" checked />
+            <input id="includeActivitiesCheckbox" type="checkbox" checked aria-describedby="activitiesSettingsHelp" />
             <span>Include puzzles &amp; other Chess.com activities</span>
           </label>
-          <p class="settings-help small">Includes archived bot/coach games, puzzle &amp; lesson rating milestones, club joins, and last-online time. Individual puzzle solves and unsaved bot games are not exposed by Chess.com's public API.</p>
-        </div>
+          <p id="activitiesSettingsHelp" class="settings-help small">Includes archived bot/coach games, puzzle &amp; lesson rating milestones, club joins, and last-online time. Individual puzzle solves and unsaved bot games are not exposed by Chess.com's public API.</p>
+          <p id="activitiesFilterStatus" class="settings-status small" role="status" aria-live="polite"></p>
+        </fieldset>
       </div>
       <div class="settings-dialog-footer">
         <button id="doneSettingsBtn" type="button" class="dialog-done-btn">Done</button>

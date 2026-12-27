@@ -1371,7 +1371,7 @@ describe("extractActivitiesFromStats", () => {
     ]);
   });
 
-  test("deduplicates when highest and lowest share the same date and rating", () => {
+  test("deduplicates when highest and lowest share the same date and rating (including undefined vs null)", () => {
     const acts = extractActivitiesFromStats(
       {
         tactics: {
@@ -1379,8 +1379,8 @@ describe("extractActivitiesFromStats", () => {
           lowest: { rating: 1500, date: 1700000500 },
         },
         lessons: {
-          highest: { rating: 1000, date: 1700000600 },
-          lowest: { rating: 1000, date: 1700000600 },
+          highest: { date: 1700000600 },
+          lowest: { rating: null, date: 1700000600 },
         },
       },
       "Bob"
@@ -1392,7 +1392,7 @@ describe("extractActivitiesFromStats", () => {
 });
 
 describe("extractActivitiesFromClubs", () => {
-  test("extracts club join dates, ignores club.last_activity, and sanitizes URLs", () => {
+  test("extracts club join dates, ignores club.last_activity, drops api @id fallback, and sanitizes URLs", () => {
     const acts = extractActivitiesFromClubs({
       clubs: [
         {
@@ -1405,7 +1405,12 @@ describe("extractActivitiesFromClubs", () => {
           name: "Bad Link Club",
           joined: 1700000200,
           url: "https://evil.example/club",
-          "@id": "https://www.chess.com/club/safe-club",
+          "@id": "https://api.chess.com/pub/club/safe-club",
+        },
+        {
+          name: "Userinfo Club",
+          joined: 1700000250,
+          url: "https://user:pass@www.chess.com/club/userinfo",
         },
         {
           name: "No Join Date",
@@ -1428,7 +1433,15 @@ describe("extractActivitiesFromClubs", () => {
         timestamp: 1700000200,
         label: "Joined club",
         detail: "Bad Link Club",
-        url: "https://www.chess.com/club/safe-club",
+        url: null,
+      },
+      {
+        type: "club",
+        category: "other",
+        timestamp: 1700000250,
+        label: "Joined club",
+        detail: "Userinfo Club",
+        url: null,
       },
     ]);
   });
@@ -1457,10 +1470,25 @@ describe("loadPlayerActivities", () => {
     expect(res.ok).toBe(true);
     expect(res.partialFailure).toBe(true);
     expect(res.rateLimited).toBe(false);
+    expect(res.status).toBe(200);
     expect(res.activities.map((a) => a.type)).toEqual(["last_online", "club"]);
   });
 
-  test("stops immediately on HTTP 429 and tolerates network errors", async () => {
+  test("stops immediately on HTTP 429 or profile 404, handles empty username, and tolerates network errors", async () => {
+    expect(await loadPlayerActivities(jest.fn(), "")).toEqual({
+      activities: [],
+      ok: true,
+      partialFailure: false,
+      rateLimited: false,
+      status: 200,
+    });
+
+    const fetch404 = jest.fn(async () => ({ ok: false, status: 404, json: async () => ({}) }));
+    const res404 = await loadPlayerActivities(fetch404, "missing");
+    expect(fetch404).toHaveBeenCalledTimes(1);
+    expect(res404.ok).toBe(false);
+    expect(res404.status).toBe(404);
+
     const fetch429 = jest.fn(async (url) => {
       if (url.endsWith("/stats")) return { ok: false, status: 429, json: async () => ({}) };
       return { ok: true, status: 200, json: async () => ({ last_online: 1700000100 }) };

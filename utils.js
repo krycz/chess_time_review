@@ -198,6 +198,7 @@ function sanitizeChessComUrl(rawUrl) {
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+    if (parsed.username || parsed.password) return null;
     const host = parsed.hostname.toLowerCase();
     if (host !== "chess.com" && !host.endsWith(".chess.com")) return null;
     return parsed.href;
@@ -1084,7 +1085,7 @@ function extractActivitiesFromStats(stats, username) {
     const low = section.lowest;
     const hasHigh = Boolean(high && typeof high === "object" && Number.isFinite(high.date) && high.date > 0);
     const hasLow = Boolean(low && typeof low === "object" && Number.isFinite(low.date) && low.date > 0);
-    if (hasHigh && hasLow && high.date === low.date && high.rating === low.rating) {
+    if (hasHigh && hasLow && high.date === low.date && formatRatingDetail(high) === formatRatingDetail(low)) {
       out.push({
         type: cfg.type,
         category: cfg.category,
@@ -1139,6 +1140,7 @@ function extractActivitiesFromStats(stats, username) {
 
 // Extract club join timestamps from /pub/player/{username}/clubs.
 // club.last_activity reflects the club itself rather than the player, so it is ignored.
+// Avoid falling back to club["@id"], which is a raw api.chess.com JSON endpoint URL.
 function extractActivitiesFromClubs(clubsData) {
   if (!clubsData || !Array.isArray(clubsData.clubs)) return [];
   const out = [];
@@ -1146,7 +1148,7 @@ function extractActivitiesFromClubs(clubsData) {
     if (!club || typeof club !== "object") continue;
     if (!Number.isFinite(club.joined) || club.joined <= 0) continue;
     const clubName = typeof club.name === "string" && club.name.trim() ? club.name.trim() : null;
-    const clubUrl = sanitizeChessComUrl(club.url) || sanitizeChessComUrl(club["@id"]);
+    const clubUrl = sanitizeChessComUrl(club.url);
     out.push({
       type: "club",
       category: "other",
@@ -1160,7 +1162,7 @@ function extractActivitiesFromClubs(clubsData) {
 }
 
 // Fetch profile, stats, and clubs serially (respecting Chess.com PubAPI rate-limit guidance)
-// and extract timestamped player activities. Stops immediately on HTTP 429.
+// and extract timestamped player activities. Stops immediately on HTTP 429 or profile 404.
 async function loadPlayerActivities(fetchImpl, username) {
   const cleanUsername = (username || "").trim().toLowerCase();
   if (!cleanUsername) {
@@ -1190,7 +1192,7 @@ async function loadPlayerActivities(fetchImpl, username) {
   let successCount = 0;
   let failureCount = 0;
   let rateLimited = false;
-  let status = 200;
+  let lastErrorStatus = 200;
 
   for (const ep of endpoints) {
     try {
@@ -1199,9 +1201,12 @@ async function loadPlayerActivities(fetchImpl, username) {
       const resStatus = res && typeof res.status === "number" ? res.status : 0;
       if (!ok) {
         failureCount++;
-        status = resStatus;
+        lastErrorStatus = resStatus;
         if (resStatus === 429) {
           rateLimited = true;
+          break;
+        }
+        if (ep.name === "profile" && resStatus === 404) {
           break;
         }
         continue;
@@ -1211,19 +1216,20 @@ async function loadPlayerActivities(fetchImpl, username) {
       successCount++;
     } catch (err) {
       failureCount++;
-      status = 0;
+      lastErrorStatus = 0;
       if (typeof console !== "undefined" && typeof console.warn === "function") {
         console.warn(`Failed to load ${ep.name} activities from ${ep.url}:`, err);
       }
     }
   }
 
+  const ok = !rateLimited && (successCount > 0 || failureCount === 0);
   return {
     activities,
-    ok: !rateLimited && (successCount > 0 || failureCount === 0),
+    ok,
     partialFailure: failureCount > 0 && successCount > 0,
     rateLimited,
-    status,
+    status: ok ? 200 : lastErrorStatus,
   };
 }
 

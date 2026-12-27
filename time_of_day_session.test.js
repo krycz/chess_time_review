@@ -422,6 +422,77 @@ describe("time of day loading sessions", () => {
       "Loaded 1 games from 1 monthly archive (ongoing daily games skipped: rate limited)."
     );
   });
+
+  test("surfaces activity 429/500 errors on empty accounts and preserves loaded activities when archives fail", async () => {
+    const { context, elements } = setup();
+    const decTs = Math.floor(Date.UTC(2026, 11, 10, 18, 0, 0) / 1000);
+    context.fetch.mockImplementation(async (url) => {
+      if (url.endsWith("/games/archives")) return response({ archives: [] });
+      if (url.endsWith("/games")) return response({ games: [] });
+      if (url.endsWith("/pub/player/empty429")) return { ok: false, status: 429, json: async () => ({}) };
+      return response({});
+    });
+    await context.loadArchivesForUser("empty429");
+    expect(elements.status.textContent).toContain("429");
+    expect(elements.status.textContent).not.toContain("No archives found");
+
+    // Failed archives do not discard successfully loaded activities
+    context.loadRecentGamesFromArchives.mockResolvedValue({
+      games: [],
+      archivesLoaded: 1,
+      failedArchives: [{ url: "https://api.chess.com/pub/player/alice/games/2026/12", status: 500 }],
+      rateLimited: false,
+    });
+    context.fetch.mockImplementation(async (url) => {
+      if (url.endsWith("/games/archives")) {
+        return response({ archives: ["https://api.chess.com/pub/player/alice/games/2026/12"] });
+      }
+      if (url.endsWith("/games")) return response({ games: [] });
+      if (url.endsWith("/pub/player/alice")) return response({ last_online: decTs });
+      return response({});
+    });
+    await context.loadArchivesForUser("alice");
+    expect(elements.status.textContent).toBe("Loaded 1 Chess.com activity.");
+  });
+
+  test("combines ongoing unavailable and activity 429 notes and skips activity fetches when disabled", async () => {
+    const { context, elements } = setup();
+    context.loadRecentGamesFromArchives.mockResolvedValue({
+      games: [{ id: "g1", end_time: 2100, time_class: "daily" }],
+      archivesLoaded: 1,
+      failedArchives: [],
+      rateLimited: false,
+    });
+    context.fetch.mockImplementation(async (url) => {
+      if (url.endsWith("/games/archives")) {
+        return response({ archives: ["https://api.chess.com/pub/player/alice/games/2026/12"] });
+      }
+      if (url.endsWith("/games")) return { ok: false, status: 500, json: async () => ({}) };
+      if (url.endsWith("/pub/player/alice")) return { ok: false, status: 429, json: async () => ({}) };
+      return response({});
+    });
+    await context.loadArchivesForUser("alice");
+    expect(elements.status.textContent).toBe(
+      "Loaded 1 games from 1 monthly archive (ongoing daily games unavailable; profile activities skipped: rate limited)."
+    );
+
+    // When includeOtherActivities is false, profile/stats/clubs are not fetched
+    const requestedUrls = [];
+    context.fetch.mockImplementation(async (url) => {
+      requestedUrls.push(url);
+      if (url.endsWith("/games/archives")) {
+        return response({ archives: ["https://api.chess.com/pub/player/alice/games/2026/12"] });
+      }
+      if (url.endsWith("/games")) return response({ games: [] });
+      return response({});
+    });
+    vm.runInContext("includeOtherActivities = false;", context);
+    await context.loadArchivesForUser("alice");
+    expect(requestedUrls.some((u) => u.endsWith("/pub/player/alice"))).toBe(false);
+    expect(requestedUrls.some((u) => u.endsWith("/stats"))).toBe(false);
+    expect(requestedUrls.some((u) => u.endsWith("/clubs"))).toBe(false);
+    expect(elements.status.textContent).toBe("Loaded 1 games from 1 monthly archive.");
+  });
 });
 
 
