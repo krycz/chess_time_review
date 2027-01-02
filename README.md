@@ -53,6 +53,7 @@ This is a static web app — no build step is required.
 - `index.html`, `app.js`, `board.js` — Move-Time Visualizer markup, game/move controller, and chessboard renderer.
 - `daily_game_timeline.html`, `daily_game_timeline.js`, `daily_game_timeline.css` — Daily Game Gantt Timeline view.
 - `time_of_day.html`, `time_of_day.js`, `time_of_day.css` — Time-of-Day activity timeline view.
+- `help.html`, `help.css`, `help/images/` — Illustrated User Guide explaining all views, board arrows, and analysis insights.
 - `utils.js` — Shared PGN/clock parsing, UTC timestamp extraction, duration & summary stat calculations, URL/deep-link helpers, and cached archive fetching.
 - `styles.css` — Shared navigation, layout, move list, player bar, and board styles.
 - `wrangler.jsonc`, `.assetsignore` — Cloudflare Workers Static Assets deployment configuration (excluding dev/test metadata from published assets).

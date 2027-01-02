@@ -64,12 +64,27 @@ describe("DOM reference & HTML security/navigation regression checks", () => {
     expect([...referencedIds].filter((id) => !htmlIds.has(id))).toEqual([]);
   });
 
-  test("all three pages share cross-page navigation links and live status regions", () => {
+  test("all three app pages share cross-page navigation links and live status regions", () => {
+    const helpHtml = fs.readFileSync(path.join(repoRoot, "help.html"), "utf8");
     for (const html of [indexHtml, dailyHtml, todHtml]) {
       expect(html).toContain('data-nav-page="index.html"');
       expect(html).toContain('data-nav-page="daily_game_timeline.html"');
       expect(html).toContain('data-nav-page="time_of_day.html"');
+      expect(html).toContain('data-nav-page="help.html"');
       expect(html).toMatch(/id="status"[^>]*role="status"/);
+    }
+
+    expect(helpHtml).toContain('data-nav-page="index.html"');
+    expect(helpHtml).toContain('data-nav-page="daily_game_timeline.html"');
+    expect(helpHtml).toContain('data-nav-page="time_of_day.html"');
+    expect(helpHtml).toContain('data-nav-page="help.html"');
+
+    const imgMatches = [...helpHtml.matchAll(/<img[^>]+src="(help\/images\/[^"]+)"/g)].map((m) => m[1]);
+    expect(imgMatches.length).toBeGreaterThan(0);
+    for (const relPath of imgMatches) {
+      const fullPath = path.join(repoRoot, relPath);
+      expect(fs.existsSync(fullPath)).toBe(true);
+      expect(fs.statSync(fullPath).size).toBeGreaterThan(0);
     }
   });
 

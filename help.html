@@ -1,0 +1,401 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <!-- Google tag (gtag.js) -->
+  <script async src="https://www.googletagmanager.com/gtag/js?id=G-C0NQHLVE3C"></script>
+  <script>
+    window.dataLayer = window.dataLayer || [];
+    function gtag(){dataLayer.push(arguments);}
+    gtag('js', new Date());
+    gtag('config', 'G-C0NQHLVE3C');
+  </script>
+
+  <meta charset="utf-8" />
+  <title>Help &amp; Guide — Chess Time Review</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta name="description" content="Visual guide to Chess Time Review: move-time board arrows, dual-clock timeline, Stockfish 19 + Maia-3 analysis (beta), daily game timeline, time-of-day chart, and keyboard shortcuts." />
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="help.css" />
+</head>
+<body class="help-page">
+  <nav class="site-nav" aria-label="Views">
+    <a href="index.html" data-nav-page="index.html" class="nav-link">Move Times</a>
+    <a href="daily_game_timeline.html" data-nav-page="daily_game_timeline.html" class="nav-link">Daily Timeline</a>
+    <a href="time_of_day.html" data-nav-page="time_of_day.html" class="nav-link">Time of Day</a>
+    <a href="help.html" data-nav-page="help.html" class="nav-link active" aria-current="page">Help</a>
+  </nav>
+
+  <main class="help-shell">
+    <header class="help-hero">
+      <h1>Chess Time Review — User Guide</h1>
+      <p>Learn how to inspect per-move thinking time, dual-clock swings, optional in-browser Stockfish 19 + Maia-3 analysis, multi-month daily game timelines, and 24-hour playing habits from any public Chess.com profile.</p>
+      <span class="help-hero-hint">Click any screenshot to view it larger.</span>
+      <nav class="toc" aria-label="Guide sections">
+        <a href="#quick-start">1. Quick Start</a>
+        <a href="#board-arrows">2. Board &amp; Arrows</a>
+        <a href="#clock-timeline">3. Clock Timeline</a>
+        <a href="#game-analysis">4. Analysis (Beta)</a>
+        <a href="#daily-timeline">5. Daily Timeline</a>
+        <a href="#time-of-day">6. Time of Day</a>
+        <a href="#shortcuts-privacy">7. Shortcuts &amp; Data</a>
+      </nav>
+    </header>
+
+    <!-- Section 1 -->
+    <section class="help-card" id="quick-start">
+      <div class="card-header">
+        <span class="step-badge" aria-hidden="true">1</span>
+        <h2>Quick Start &amp; Navigation</h2>
+      </div>
+      <p>Enter any public Chess.com username in the top bar and click <strong>Load recent games</strong> (or press <kbd>Enter</kbd>). No account or sign-in is required.</p>
+      <ul>
+        <li><strong>Time-control &amp; bot filters:</strong> On <em>Move Times</em>, filter games by <em>Bullet</em>, <em>Blitz</em>, <em>Rapid</em>, or <em>Daily</em>, and toggle <strong>Hide bots</strong> to focus on human opponents.</li>
+        <li><strong>Load older archives:</strong> Click <strong>Load older games</strong> (or <em>Load additional month / days</em> on the other views) to fetch earlier monthly archives from Chess.com.</li>
+        <li><strong>Shareable URLs:</strong> The navigation bar keeps your active username in <code>?user=&lt;username&gt;</code> as you switch views. Individual games also support deep links via <code>?user=&lt;username&gt;&amp;game=&lt;gameId&gt;</code>.</li>
+        <li><strong>Open on Chess.com:</strong> Use the <strong>Chess.com ↗</strong> link above the game selector to jump directly to the original game page.</li>
+      </ul>
+    </section>
+
+    <!-- Section 2 -->
+    <section class="help-card" id="board-arrows">
+      <div class="card-header">
+        <span class="step-badge" aria-hidden="true">2</span>
+        <h2>Move-Time Visualizer &amp; Board Arrows</h2>
+      </div>
+      <p>Each row in the move list pairs the SAN move with a proportional thinking-time bar (blue for White, gray for Black) and the exact duration spent. Player bars above and below the board show ratings, captured pieces, material advantage, and remaining clock.</p>
+
+      <figure class="shot">
+        <button type="button" class="shot-btn" data-full="help/images/move-viewer-arrows.png" data-caption="Move-Time Visualizer with Analysis (beta) enabled: the orange arrow shows the played move (9. Nbd2) and the green arrow shows Stockfish 19's recommended best move (a2–a4).">
+          <img src="help/images/move-viewer-arrows.png" alt="Chessboard showing both an orange arrow for the played move b1 to d2 and a green arrow for Stockfish's best move a2 to a4, alongside move thinking-time bars and mistake badges." loading="lazy" />
+        </button>
+        <figcaption><strong>Pre-move view with Analysis (beta) enabled:</strong> <code>9. Nbd2</code> (0:55, marked <code>??</code>) is selected. Both the played move (orange) and Stockfish 19's best move (green) appear on the board at once.</figcaption>
+      </figure>
+
+      <div class="callout">
+        <p><strong>Why does a green arrow sometimes appear alongside the orange arrow?</strong></p>
+        <div class="arrow-legend">
+          <div class="arrow-item arrow-item-orange">
+            <svg class="arrow-glyph" viewBox="0 0 36 22" aria-hidden="true">
+              <circle cx="6" cy="11" r="4.5" fill="rgba(255,140,0,0.28)" />
+              <line x1="6" y1="11" x2="26" y2="11" stroke="#ff8c00" stroke-width="3.6" stroke-linecap="round" />
+              <polygon points="24,5 34,11 24,17" fill="#ff8c00" />
+            </svg>
+            <div><strong>Orange arrow — Played move.</strong> Drawn in both <em>pre-move</em> view (previewing the move played next) and <em>post-move</em> view / final position (showing the move just played).</div>
+          </div>
+          <div class="arrow-item arrow-item-green">
+            <svg class="arrow-glyph" viewBox="0 0 36 22" aria-hidden="true">
+              <circle cx="6" cy="11" r="4.5" fill="rgba(22,163,74,0.25)" />
+              <line x1="6" y1="11" x2="26" y2="11" stroke="#16a34a" stroke-width="3.4" stroke-linecap="round" />
+              <polygon points="24,5 34,11 24,17" fill="#16a34a" />
+            </svg>
+            <div><strong>Green arrow — Stockfish best move.</strong> Drawn when <strong>Analysis (beta)</strong> is checked for the currently displayed position: in <em>pre-move</em> view it shows Stockfish's recommended alternative (omitted if the played move already matched Stockfish's top choice, leaving only the orange arrow); in <em>post-move</em> view it shows Stockfish's best <em>reply</em> from the resulting position.</div>
+          </div>
+          <div class="arrow-item arrow-item-yellow">
+            <span class="square-swatch" aria-hidden="true"></span>
+            <div><strong>Yellow squares — Origin &amp; destination.</strong> Highlights the from/to squares of the played move in both pre-move and post-move modes (and at the final move).</div>
+          </div>
+        </div>
+      </div>
+
+      <ul>
+        <li><strong>Pre-move vs. post-move mode:</strong> Leave <strong>Show position after move</strong> unchecked to study the decision before each move (orange played move vs. green Stockfish alternative). Check it to inspect the resulting position instead (orange move just played plus green Stockfish best reply).</li>
+        <li><strong>Flip board:</strong> Click <strong>⇅ Flip board</strong> (or press <kbd>F</kbd>) to view from either side's perspective.</li>
+      </ul>
+    </section>
+
+    <!-- Section 3 -->
+    <section class="help-card" id="clock-timeline">
+      <div class="card-header">
+        <span class="step-badge" aria-hidden="true">3</span>
+        <h2>Dual-Clock Timeline &amp; Game Summary</h2>
+      </div>
+      <p>For live games, the <strong>Clock timeline</strong> plots remaining time for both players side by side so you can spot sudden time sinks, crossovers, and time-trouble phases at a glance.</p>
+
+      <figure class="shot">
+        <button type="button" class="shot-btn" data-full="help/images/clock-and-analysis-overview.png" data-caption="Dual-clock timeline above the Analysis (beta) Overview lens. The playhead line stays synchronized between both charts, the board, and the move list.">
+          <img src="help/images/clock-and-analysis-overview.png" alt="Dual-clock timeline showing blue solid and gray dashed curves with a 30-second threshold line, stacked above the Analysis Overview chart showing Stockfish Win%, Maia Win%, blunder dot, trap square, and creative diamond." loading="lazy" />
+        </button>
+        <figcaption><strong>Synchronized Dual-Clock &amp; Overview chart:</strong> Your clock (solid blue) and your opponent's clock (dashed gray) share a vertical playhead with the Analysis chart below. Click or drag either chart to scrub to any ply.</figcaption>
+      </figure>
+
+      <ul>
+        <li><strong>Shaded time lead &amp; threshold:</strong> Subtle tinting highlights who is ahead on the clock. The dashed horizontal line marks the time-trouble threshold (<code>≤30s</code> or <code>≤10s</code> depending on time control).</li>
+        <li><strong>Longest-think markers:</strong> Open circle markers pinpoint each player's single longest think in the game.</li>
+        <li><strong>Readout &amp; summary card:</strong> The top-right readout shows exact remaining times and difference at the selected move. Below the charts, the summary card reports total time used, average time per move, clickable longest-think links, and time-trouble move counts (plus accuracy and insight jump chips once analyzed).</li>
+      </ul>
+    </section>
+
+    <!-- Section 4 -->
+    <section class="help-card" id="game-analysis">
+      <div class="card-header">
+        <span class="step-badge" aria-hidden="true">4</span>
+        <h2>Game Analysis (Beta) — Stockfish 19 + Maia-3</h2>
+      </div>
+      <p>Toggle <strong>Analysis (beta)</strong> below the board to run engine and human-move analysis <strong>100% inside your browser</strong> using WebAssembly (Stockfish 19 Lite) and ONNX Runtime (Maia-3 5M). It is <strong>disabled by default</strong> — zero extra code or model files are downloaded until you opt in.</p>
+
+      <div class="callout callout-teal">
+        <p><strong>Options menu (<code>⋮</code>) &amp; caching:</strong> Open the <code>⋮</code> button on the right of the analysis bar to toggle the <strong>Maia human model</strong>, click <strong>Re-analyze game</strong> (for example, to overwrite a cached result), or <strong>Clear local cache</strong>. Finished analyses are saved locally in your browser's <code>IndexedDB</code> so reopening a game loads instantaneously (<code>Cached locally ✓</code>). Analysis currently applies to standard chess games (not Chess960/variants or desynced PGNs).</p>
+      </div>
+
+      <h3>Three Synchronized Chart Lenses</h3>
+      <p>Switch between <strong>Overview</strong> (shown above), <strong>Clock</strong>, and <strong>Human</strong> to inspect the same game from three angles:</p>
+
+      <div class="shot-pair">
+        <figure class="shot">
+          <button type="button" class="shot-btn" data-full="help/images/analysis-clock-lens.png" data-caption="Clock lens comparing thinking time bars against the dashed position criticality curve, highlighting Wasted clock (orange), Good think (green), and Blind spot (red).">
+            <img src="help/images/analysis-clock-lens.png" alt="Analysis Clock lens chart with orange Wasted clock bar on 4. c3, green Good think bar on 7. h3, red Blind spot bar on 9. Nbd2, and dashed criticality curve." loading="lazy" />
+          </button>
+          <figcaption><strong>Clock lens:</strong> Compares per-move thinking time against the dashed <em>Criticality</em> curve (how sharply the eval drops if you miss the best move). Spot <strong>Wasted clock</strong> (orange), <strong>Good think</strong> (green), and <strong>Blind spot</strong> (red) bars immediately.</figcaption>
+        </figure>
+
+        <figure class="shot">
+          <button type="button" class="shot-btn" data-full="help/images/analysis-human-lens.png" data-caption="Human lens plotting Maia-3 move likelihood P(played), opponent blunder risk bars, and orange diamond Creative finds, plus the top-5 likely human replies readout.">
+            <img src="help/images/analysis-human-lens.png" alt="Analysis Human lens chart showing P(played) violet line, purple Opp blunder risk % bars, two orange Creative diamonds, and top-5 likely human replies in the readout." loading="lazy" />
+          </button>
+          <figcaption><strong>Human lens (Maia-3):</strong> Plots how likely a human at your rating is to play each move (<code>P(played)</code>), purple <strong>Opp blunder risk %</strong> bars, and orange <strong>✦ Creative find</strong> diamonds. The readout lists top-5 likely human replies with their covered probability share (lower bound on blunder risk).</figcaption>
+        </figure>
+      </div>
+
+      <p>When stepping through cached positions where Maia reply details weren't fetched yet, the readout offers an explicit <strong>Check human replies (loads Maia-3)</strong> button so passive browsing never triggers unexpected model downloads.</p>
+
+      <h3>Move Badges &amp; Insight Chips</h3>
+      <div class="table-wrap">
+        <table class="help-table">
+          <thead>
+            <tr>
+              <th>Badge / Chip</th>
+              <th>Meaning</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><span class="badge-pill badge-danger">??</span> <span class="badge-pill badge-warn">?</span> <span class="badge-pill badge-muted">?!</span></td>
+              <td>Blunder, mistake, and inaccuracy based on Stockfish win-probability loss.</td>
+            </tr>
+            <tr>
+              <td><span class="badge-pill badge-danger">⏱ Time scramble</span></td>
+              <td>Mistake or blunder made while in time trouble (remaining clock at or below the threshold line).</td>
+            </tr>
+            <tr>
+              <td><span class="badge-pill badge-muted">🤖 Computer-only</span></td>
+              <td>Mistake or blunder where the played move was natural for humans (Maia <code>P(played) ≥ 25%</code>) and Maia disagreed with Stockfish's top choice.</td>
+            </tr>
+            <tr>
+              <td><span class="badge-pill badge-warn">⚡ Rushed miss</span></td>
+              <td>Quick mistake or blunder (much faster than your median think time, and ≤5s in live games).</td>
+            </tr>
+            <tr>
+              <td><span class="badge-pill badge-danger">🔍 Blind spot</span></td>
+              <td>Mistake or blunder made after a long think (≥2× your median time, at least 8s in live games).</td>
+            </tr>
+            <tr>
+              <td><span class="badge-pill badge-warn">⏳ Wasted clock</span></td>
+              <td>Long think on a quiet, low-criticality position (<code>&lt; 4%</code> swing) that resulted in a best or good move.</td>
+            </tr>
+            <tr>
+              <td><span class="badge-pill badge-good">✓ Good think</span></td>
+              <td>Long think that paid off by finding the best move in a sharp, critical position (<code>≥ 12%</code> swing).</td>
+            </tr>
+            <tr>
+              <td><span class="badge-pill badge-accent">✦ Creative find</span></td>
+              <td>Best engine move that humans play less than <code>5%</code> of the time according to Maia-3.</td>
+            </tr>
+            <tr>
+              <td><span class="badge-pill badge-accent">🎭 Trap %</span></td>
+              <td>Practical move leaving the opponent with <code>≥ 30%</code> blunder risk among Maia-3's top-5 likely replies (lower bound).</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Section 5 -->
+    <section class="help-card" id="daily-timeline">
+      <div class="card-header">
+        <span class="step-badge" aria-hidden="true">5</span>
+        <h2>Daily Game Timeline</h2>
+      </div>
+      <p>View finished and ongoing human <strong>Daily</strong> (correspondence) games on a horizontal Gantt timeline packed into non-overlapping rows.</p>
+
+      <div class="swatch-grid" aria-label="Daily timeline colors">
+        <span class="swatch-chip"><span class="swatch-dot" style="background:#1e7e42"></span>Win</span>
+        <span class="swatch-chip"><span class="swatch-dot" style="background:#c62828"></span>Loss</span>
+        <span class="swatch-chip"><span class="swatch-dot" style="background:#9c6500"></span>Draw</span>
+        <span class="swatch-chip"><span class="swatch-dot" style="background:#6a3fa0"></span>Ongoing</span>
+        <span class="swatch-chip"><span class="swatch-dot" style="background:#0b6bcb"></span>Unknown</span>
+      </div>
+
+      <figure class="shot">
+        <button type="button" class="shot-btn" data-full="help/images/daily-timeline.png" data-caption="Daily Game Timeline showing Win, Loss, Draw, and Ongoing bars with embedded move-progress polylines and a hover tooltip.">
+          <img src="help/images/daily-timeline.png" alt="Gantt chart of Daily chess games colored by Win, Loss, Draw, and Ongoing, with faint white move-progress curves inside each bar and a dark hover tooltip showing game details." loading="lazy" />
+        </button>
+        <figcaption><strong>Daily Gantt bars &amp; hover tooltips:</strong> The line running inside each bar tracks how moves accumulated over elapsed days — steep segments show bursts of quick replies, while flat stretches show pauses.</figcaption>
+      </figure>
+
+      <ul>
+        <li><strong>Click a finished game bar</strong> to open its move-by-move timing review in <em>Move Times</em>. Hold <kbd>Shift</kbd> and click to open the game on Chess.com instead.</li>
+        <li><strong>Click an ongoing game bar</strong> to jump directly to the active game on Chess.com.</li>
+        <li>Use <strong>Load additional month</strong> to extend the timeline further back in time.</li>
+      </ul>
+    </section>
+
+    <!-- Section 6 -->
+    <section class="help-card" id="time-of-day">
+      <div class="card-header">
+        <span class="step-badge" aria-hidden="true">6</span>
+        <h2>Time of Day Activity</h2>
+      </div>
+      <p>The <strong>Time of Day</strong> chart stacks calendar days vertically across a <strong>24-hour local wall-clock</strong> axis (handling midnight crossings and daylight-saving transitions) so you can see when you actually play.</p>
+
+      <div class="swatch-grid" aria-label="Time of day colors">
+        <span class="swatch-chip"><span class="swatch-dot" style="background:#3b2f9e"></span>Bullet</span>
+        <span class="swatch-chip"><span class="swatch-dot" style="background:#2563eb"></span>Blitz</span>
+        <span class="swatch-chip"><span class="swatch-dot" style="background:#0e9384"></span>Rapid</span>
+        <span class="swatch-chip"><span class="swatch-dot" style="background:#a35f00"></span>Daily move</span>
+        <span class="swatch-chip"><span class="swatch-dot" style="background:#b81d6a"></span>Ongoing daily move</span>
+        <span class="swatch-chip"><span class="swatch-dot" style="background:#475569"></span>Bot / Coach</span>
+        <span class="swatch-chip"><span class="swatch-dot" style="background:#2e7d32;border-radius:999px"></span>Puzzle</span>
+        <span class="swatch-chip"><span class="swatch-dot" style="background:#fff;border:2px solid #b91c1c"></span>Other activity</span>
+        <span class="swatch-chip"><span class="swatch-dot" style="background:#f1f3f5;border-color:#c8cfd8"></span>Weekday</span>
+        <span class="swatch-chip"><span class="swatch-dot" style="background:#e2f2e7;border-color:#9ecfb0"></span>Weekend</span>
+        <span class="swatch-chip"><span class="swatch-dot" style="background:#fce4ec;border-color:#eba7bd"></span>Public holiday</span>
+      </div>
+
+      <figure class="shot">
+        <button type="button" class="shot-btn" data-full="help/images/time-of-day.png" data-caption="Time of Day 24-hour activity chart showing live games, daily moves, ongoing daily moves, bot/coach games, puzzles, and other Chess.com milestones across weekdays and shaded green weekends.">
+          <img src="help/images/time-of-day.png" alt="24-hour multi-week activity chart showing color-coded game spans, daily move markers, puzzles, bot games, and green-shaded weekend rows." loading="lazy" />
+        </button>
+        <figcaption><strong>24-hour habits across weeks:</strong> Weekends are tinted soft green, and optional public holidays can be enabled in <strong>⚙ Settings</strong> (including regional sets such as Swiss Canton Zurich).</figcaption>
+      </figure>
+
+      <ul>
+        <li><strong>⚙ Settings dialog:</strong> Choose a country/region for public holiday shading and toggle visibility of bot/coach games and puzzle/other activities.</li>
+        <li><strong>Chess.com public API note:</strong> Chess.com's public read-only API does not expose individual puzzle solves, Puzzle Rush run timestamps, or unsaved Play-vs-Bot games; only archived bot/coach games and dated stats, club-join, account-join, and last-online milestones are plotted.</li>
+      </ul>
+    </section>
+
+    <!-- Section 7 -->
+    <section class="help-card" id="shortcuts-privacy">
+      <div class="card-header">
+        <span class="step-badge" aria-hidden="true">7</span>
+        <h2>Keyboard Shortcuts &amp; Local Data</h2>
+      </div>
+
+      <div class="table-wrap">
+        <table class="help-table">
+          <thead>
+            <tr>
+              <th>Where</th>
+              <th>Keys</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Move Times</td>
+              <td><kbd>←</kbd> / <kbd>→</kbd></td>
+              <td>Previous / next move</td>
+            </tr>
+            <tr>
+              <td>Move Times</td>
+              <td><kbd>Home</kbd> / <kbd>End</kbd></td>
+              <td>Jump to start / final position</td>
+            </tr>
+            <tr>
+              <td>Move Times</td>
+              <td><kbd>F</kbd></td>
+              <td>Flip board orientation</td>
+            </tr>
+            <tr>
+              <td>Move List Row</td>
+              <td><kbd>↑</kbd> / <kbd>↓</kbd>, <kbd>Enter</kbd> / <kbd>Space</kbd></td>
+              <td>Navigate and select moves</td>
+            </tr>
+            <tr>
+              <td>Clock &amp; Analysis Charts</td>
+              <td><kbd>←</kbd> <kbd>↓</kbd> / <kbd>→</kbd> <kbd>↑</kbd>, <kbd>PgDn</kbd> / <kbd>PgUp</kbd>, <kbd>Home</kbd> / <kbd>End</kbd></td>
+              <td>Step 1 ply, jump 10 plies, or jump to start/end</td>
+            </tr>
+            <tr>
+              <td>Analysis Lens Tabs</td>
+              <td><kbd>←</kbd> / <kbd>→</kbd>, <kbd>Home</kbd> / <kbd>End</kbd></td>
+              <td>Switch between <em>Overview</em>, <em>Clock</em>, and <em>Human</em></td>
+            </tr>
+            <tr>
+              <td>Analysis <code>⋮</code> Menu / Lightbox</td>
+              <td><kbd>Esc</kbd></td>
+              <td>Close open popover menu or enlarged screenshot</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout callout-amber">
+        <p><strong>Privacy &amp; storage:</strong> Chess Time Review is a static client-side app with no login or backend database. Past monthly Chess.com archives are cached in <code>sessionStorage</code>, and optional Stockfish/Maia game analyses are stored solely in your browser's local <code>IndexedDB</code> (clearable anytime via <code>⋮ → Clear local cache</code>).</p>
+      </div>
+    </section>
+
+    <footer class="help-footer">
+      <div class="help-footer-links">
+        <a href="index.html" data-nav-page="index.html">Move Times</a>
+        <a href="daily_game_timeline.html" data-nav-page="daily_game_timeline.html">Daily Timeline</a>
+        <a href="time_of_day.html" data-nav-page="time_of_day.html">Time of Day</a>
+        <a href="https://github.com/krycz/chess_time_review" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+      </div>
+      <span>Data from the public Chess.com API · Analysis runs locally in your browser.</span>
+    </footer>
+  </main>
+
+  <dialog class="lightbox" id="lightbox" aria-label="Screenshot viewer">
+    <div class="lightbox-bar">
+      <p class="lightbox-caption" id="lightboxCaption"></p>
+      <button type="button" class="lightbox-close" id="lightboxClose" aria-label="Close screenshot viewer">Close ✕</button>
+    </div>
+    <img class="lightbox-img" id="lightboxImg" alt="" />
+  </dialog>
+
+  <script src="utils.js"></script>
+  <script>
+    (function () {
+      if (typeof syncNavLinks === "function" && typeof getUsernameFromUrl === "function") {
+        syncNavLinks(getUsernameFromUrl());
+      }
+
+      const dialog = document.getElementById("lightbox");
+      const img = document.getElementById("lightboxImg");
+      const caption = document.getElementById("lightboxCaption");
+      const closeBtn = document.getElementById("lightboxClose");
+
+      if (!dialog || !img || !caption || !closeBtn) return;
+
+      document.querySelectorAll(".shot-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const src = btn.getAttribute("data-full");
+          const cap = btn.getAttribute("data-caption") || "";
+          const thumb = btn.querySelector("img");
+          img.src = src;
+          img.alt = thumb ? thumb.alt : cap;
+          caption.textContent = cap;
+          if (typeof dialog.showModal === "function") {
+            dialog.showModal();
+          } else {
+            dialog.setAttribute("open", "");
+          }
+        });
+      });
+
+      closeBtn.addEventListener("click", () => {
+        if (typeof dialog.close === "function") dialog.close();
+        else dialog.removeAttribute("open");
+      });
+
+      dialog.addEventListener("click", (e) => {
+        if (e.target === dialog) {
+          if (typeof dialog.close === "function") dialog.close();
+          else dialog.removeAttribute("open");
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

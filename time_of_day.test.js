@@ -88,6 +88,7 @@ function setupChart(overrides) {
     sessionStorage,
     fetch: opts.fetch || (() => Promise.resolve({ ok: true, status: 200, json: async () => ({}) })),
     URLSearchParams,
+    Date,
     window: { location: { search: "" }, innerWidth: 1000, innerHeight: 800 },
     isBotGame: () => false,
     getPgnTag: () => null,
@@ -99,6 +100,15 @@ function setupChart(overrides) {
   vm.runInNewContext(source, context);
   return { context, document, el, localStorage, sessionStorage };
 }
+
+beforeEach(() => {
+  jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate", "setTimeout", "clearTimeout"] });
+  jest.setSystemTime(new Date("2026-06-15T12:00:00Z"));
+});
+
+afterEach(() => {
+  jest.useRealTimers();
+});
 
 test("timeline markers render as accessible <a> links when linkable and role=img when non-linkable", () => {
   const { context, document, el } = setupChart();
