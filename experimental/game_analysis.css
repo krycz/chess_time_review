@@ -1,0 +1,283 @@
+/* Experimental Game Analysis UI (Stockfish 19 Lite + Maia-3 5M, local IndexedDB cache) */
+
+.analysis-panel {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid #e2e8f0;
+  font-size: 0.82rem;
+  color: #1e293b;
+}
+
+.analysis-panel.analysis-panel-standalone {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: none;
+}
+
+.analysis-toolbar,
+.analysis-legend,
+.analysis-readout,
+.analysis-replies {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.analysis-toolbar { gap: 8px 10px; margin-bottom: 6px; }
+.analysis-title { font-weight: 600; color: #0f172a; }
+
+.analysis-btn {
+  padding: 3px 10px;
+  font-size: 0.8rem;
+  border: 1px solid #93c5fd;
+  border-radius: 5px;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-weight: 500;
+  cursor: pointer;
+}
+.analysis-btn:hover:not(:disabled) { background: #dbeafe; }
+.analysis-btn-secondary { border-color: #cbd5e1; background: #f8fafc; color: #334155; }
+.analysis-btn-secondary:hover:not(:disabled) { background: #e2e8f0; }
+
+.analysis-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.78rem;
+  color: #334155;
+  cursor: pointer;
+  user-select: none;
+}
+
+.analysis-status {
+  font-size: 0.76rem;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: #475569;
+  font-variant-numeric: tabular-nums;
+}
+.analysis-status-cached { background: #dcfce7; color: #166534; }
+.analysis-status-error { background: #fee2e2; color: #991b1b; }
+
+.analysis-summary {
+  order: 5;
+  flex-basis: 100%;
+  margin-left: 0;
+  font-size: 0.78rem;
+  color: #334155;
+  font-variant-numeric: tabular-nums;
+}
+
+.analysis-hidden { display: none !important; }
+
+.analysis-lens-group {
+  display: inline-flex;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  overflow: hidden;
+  background: #f8fafc;
+}
+
+.analysis-lens-btn {
+  padding: 2px 8px;
+  font-size: 0.76rem;
+  border: none;
+  border-right: 1px solid #cbd5e1;
+  background: transparent;
+  color: #475569;
+  font-weight: 500;
+  cursor: pointer;
+}
+.analysis-lens-btn:last-child { border-right: none; }
+.analysis-lens-btn:hover:not(.active) { background: #e2e8f0; }
+.analysis-lens-btn.active { background: #0f766e; color: #ffffff; }
+
+.analysis-menu-wrap { position: relative; margin-left: auto; }
+.analysis-menu-btn { padding: 2px 8px; font-size: 0.9rem; line-height: 1.1; }
+
+.analysis-popover {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 30;
+  min-width: 190px;
+  max-width: calc(100vw - 32px);
+  padding: 4px;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.14);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.analysis-popover-item {
+  width: 100%;
+  text-align: left;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: #1e293b;
+  font-size: 0.78rem;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+.analysis-popover-item:hover:not(:disabled) { background: #f1f5f9; }
+.analysis-popover-item:disabled { color: #94a3b8; cursor: not-allowed; }
+.analysis-popover-note {
+  padding: 4px 8px 2px;
+  border-top: 1px solid #f1f5f9;
+  font-size: 0.7rem;
+  color: #64748b;
+}
+
+.analysis-legend { gap: 6px 12px; font-size: 0.74rem; color: #475569; margin-bottom: 4px; }
+.analysis-legend-item { display: inline-flex; align-items: center; gap: 4px; }
+
+.analysis-swatch-sf,
+.analysis-swatch-maia,
+.analysis-swatch-crit,
+.analysis-swatch-human { display: inline-block; width: 14px; height: 0; border-top: 2px solid #0f766e; }
+.analysis-swatch-maia { border-top: 2px dashed #7c3aed; }
+.analysis-swatch-crit { border-top: 2px dashed #475569; }
+.analysis-swatch-human { border-top: 2px solid #7c3aed; }
+
+.analysis-swatch-blunder,
+.analysis-swatch-trap,
+.analysis-swatch-bar,
+.analysis-swatch-wasted,
+.analysis-swatch-good,
+.analysis-swatch-risk,
+.analysis-swatch-creative { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #dc2626; }
+.analysis-swatch-trap { border-radius: 2px; background: #7c3aed; }
+.analysis-swatch-bar { border-radius: 1px; background: #64748b; }
+.analysis-swatch-wasted { border-radius: 1px; background: #d97706; }
+.analysis-swatch-good { border-radius: 1px; background: #16a34a; }
+.analysis-swatch-risk { border-radius: 1px; background: rgba(124, 58, 237, 0.42); }
+.analysis-swatch-creative { width: 7px; height: 7px; border-radius: 0; background: #d97706; transform: rotate(45deg); }
+
+.analysis-svg {
+  display: block;
+  width: 100%;
+  height: 76px;
+  cursor: pointer;
+  user-select: none;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+}
+
+.analysis-grid-line { stroke: #e2e8f0; stroke-width: 1; }
+.analysis-mid-line { stroke: #94a3b8; stroke-width: 1; stroke-dasharray: 3 3; }
+.analysis-axis-label { fill: #64748b; font-size: 9px; font-variant-numeric: tabular-nums; }
+.analysis-empty-hint { fill: #64748b; font-size: 10px; }
+.analysis-sf-area { fill: rgba(15, 118, 110, 0.14); stroke: none; }
+
+.analysis-sf-line,
+.analysis-maia-line,
+.analysis-crit-line,
+.analysis-human-line { fill: none; stroke-linejoin: round; stroke-linecap: round; }
+.analysis-sf-line { stroke: #0f766e; stroke-width: 1.75; }
+.analysis-maia-line { stroke: #7c3aed; stroke-width: 1.6; stroke-dasharray: 4 2; }
+.analysis-crit-line { stroke: #475569; stroke-width: 1.25; stroke-dasharray: 3 2; opacity: 0.78; }
+.analysis-human-line { stroke: #7c3aed; stroke-width: 1.6; }
+
+.analysis-bar-normal { fill: #94a3b8; }
+.analysis-bar-blunder { fill: #dc2626; }
+.analysis-bar-wasted { fill: #d97706; }
+.analysis-bar-good { fill: #16a34a; }
+.analysis-risk-bar { fill: rgba(124, 58, 237, 0.28); }
+
+.analysis-marker-blunder,
+.analysis-marker-mistake,
+.analysis-marker-trap,
+.analysis-marker-creative,
+.analysis-marker-rare { stroke: #ffffff; stroke-width: 1.25; }
+.analysis-marker-blunder { fill: #dc2626; }
+.analysis-marker-mistake { fill: #ea580c; }
+.analysis-marker-trap { fill: #7c3aed; stroke-width: 1; }
+.analysis-marker-creative { fill: #d97706; stroke-width: 1; }
+.analysis-marker-rare { fill: #7c3aed; stroke-width: 0.9; }
+
+.analysis-playhead { stroke: #0f172a; stroke-opacity: 0.72; stroke-width: 1.25; pointer-events: none; }
+
+.analysis-readout {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #f1f5f9;
+  font-size: 0.78rem;
+  color: #1e293b;
+  font-variant-numeric: tabular-nums;
+  gap: 4px 10px;
+}
+
+.analysis-readout-primary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  width: 100%;
+}
+
+.analysis-readout-detail { margin-left: auto; color: #475569; font-size: 0.74rem; }
+
+.analysis-readout-pill { padding: 1px 6px; border-radius: 4px; font-weight: 600; font-size: 0.74rem; }
+.analysis-cls-best { background: #dcfce7; color: #166534; }
+.analysis-cls-good { background: #e0f2fe; color: #075985; }
+.analysis-cls-inaccuracy { background: #fef9c3; color: #854d0e; }
+.analysis-cls-mistake { background: #ffedd5; color: #9a3412; }
+.analysis-cls-blunder { background: #fee2e2; color: #991b1b; }
+.analysis-trap-pill { background: #f3e8ff; color: #6b21a8; }
+
+.analysis-insight-danger { background: #fee2e2; color: #991b1b; }
+.analysis-insight-warn { background: #fef3c7; color: #92400e; }
+.analysis-insight-good { background: #dcfce7; color: #166534; }
+.analysis-insight-accent { background: #f3e8ff; color: #6b21a8; }
+.analysis-insight-muted { background: #e2e8f0; color: #334155; }
+
+.analysis-replies { width: 100%; font-size: 0.74rem; color: #475569; gap: 4px 10px; }
+.analysis-reply-blunder { color: #b91c1c; font-weight: 600; }
+
+/* Badges injected into GA move list rows */
+.analysis-move-badge {
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 0 4px;
+  border-radius: 3px;
+  margin-left: 2px;
+  flex-shrink: 0;
+  line-height: 1.3;
+}
+
+/* Summary row injected inside existing #gameStatsCard .stats-side elements */
+.analysis-stats-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-top: 2px;
+  padding-top: 3px;
+  border-top: 1px dashed #e2e8f0;
+  font-size: 0.76rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.analysis-stats-acc { font-weight: 600; color: #0f766e; }
+.analysis-stats-errs { color: #475569; }
+
+.analysis-stat-chip {
+  padding: 1px 6px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+  line-height: 1.4;
+}
+.analysis-stat-chip:hover { filter: brightness(0.95); }
+

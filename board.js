@@ -273,13 +273,21 @@ function highlightSquares(fromSquare, toSquare) {
   }
 }
 
-// Draw arrow from fromSquare to toSquare (in board coordinates)
-function drawArrow(fromSquare, toSquare) {
+// Draw arrow from fromSquare to toSquare (in board coordinates).
+// Optional opts: { color, append, opacity, width, className }
+function drawArrow(fromSquare, toSquare, opts) {
+  const options = opts || {};
+  const append = Boolean(options.append);
+  const color = typeof options.color === "string" && options.color ? options.color : "#ff8c00";
+  const opacity = Number.isFinite(options.opacity) ? String(options.opacity) : "0.9";
+  const width = Number.isFinite(options.width) ? String(options.width) : "2.2";
+  const className = typeof options.className === "string" ? options.className.trim() : "";
+
   const svg = getSvgEl();
-  if (svg) svg.innerHTML = "";
+  if (svg && !append) svg.innerHTML = "";
   const c1 = squareToPercentCoords(fromSquare);
   const c2 = squareToPercentCoords(toSquare);
-  highlightSquares(fromSquare, toSquare);
+  if (!append) highlightSquares(fromSquare, toSquare);
   if (!svg || !c1 || !c2) return;
 
   const dx = c2.x - c1.x;
@@ -295,32 +303,59 @@ function drawArrow(fromSquare, toSquare) {
   const endY = c2.y - uy * endPad;
 
   const ns = "http://www.w3.org/2000/svg";
-  const defs = document.createElementNS(ns, "defs");
-  defs.innerHTML =
-    '<marker id="arrowhead" markerWidth="3" markerHeight="3" refX="1.5" refY="1.5" orient="auto" markerUnits="strokeWidth">' +
-    '<path d="M0,0 L3,1.5 L0,3 z" fill="#ff8c00" />' +
-    "</marker>";
-  svg.appendChild(defs);
+  const svgNode = (tag, attrs) => {
+    const node = document.createElementNS(ns, tag);
+    if (attrs) {
+      for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+    }
+    return node;
+  };
 
-  const line = document.createElementNS(ns, "line");
-  line.setAttribute("x1", startX);
-  line.setAttribute("y1", startY);
-  line.setAttribute("x2", endX);
-  line.setAttribute("y2", endY);
-  line.setAttribute("stroke", "#ff8c00");
-  line.setAttribute("stroke-width", "2.2");
-  line.setAttribute("stroke-linecap", "round");
-  line.setAttribute("marker-end", "url(#arrowhead)");
-  line.setAttribute("opacity", "0.9");
-  svg.appendChild(line);
+  const markerId = color === "#ff8c00" ? "arrowhead" : `arrowhead-${color.replace(/[^a-zA-Z0-9]/g, "")}`;
+  const hasMarker = append && typeof svg.querySelector === "function" && svg.querySelector(`#${markerId}`);
+  if (!hasMarker) {
+    const defs = svgNode("defs");
+    const marker = svgNode("marker", {
+      id: markerId,
+      markerWidth: 3,
+      markerHeight: 3,
+      refX: 1.5,
+      refY: 1.5,
+      orient: "auto",
+      markerUnits: "strokeWidth",
+    });
+    marker.appendChild(svgNode("path", { d: "M0,0 L3,1.5 L0,3 z", fill: color }));
+    defs.appendChild(marker);
+    svg.appendChild(defs);
+  }
 
-  const circ = document.createElementNS(ns, "circle");
-  circ.setAttribute("cx", c1.x);
-  circ.setAttribute("cy", c1.y);
-  circ.setAttribute("r", 3.6);
-  circ.setAttribute("fill", "rgba(255,140,0,0.25)");
-  circ.setAttribute("stroke", "none");
-  svg.appendChild(circ);
+  let container = svg;
+  if (append) {
+    container = svgNode("g", className ? { class: className } : null);
+    svg.appendChild(container);
+  }
+
+  container.appendChild(svgNode("line", {
+    x1: startX,
+    y1: startY,
+    x2: endX,
+    y2: endY,
+    stroke: color,
+    "stroke-width": width,
+    "stroke-linecap": "round",
+    "marker-end": `url(#${markerId})`,
+    opacity,
+  }));
+
+  const circAttrs = {
+    cx: c1.x,
+    cy: c1.y,
+    r: 3.6,
+    fill: color === "#ff8c00" ? "rgba(255,140,0,0.25)" : color,
+    stroke: "none",
+  };
+  if (color !== "#ff8c00") circAttrs.opacity = "0.25";
+  container.appendChild(svgNode("circle", circAttrs));
 }
 
 if (typeof module !== "undefined" && module.exports) {

@@ -23,6 +23,49 @@ const MAX_DEEP_LINK_EXTRA_ARCHIVES = 8; // search up to 12 total archives on ini
 
 const archiveFetch = createCachedArchiveFetch((u) => fetch(u));
 
+function emitChessTimeEvent(name, detail) {
+  if (typeof window === "undefined") return;
+  if (!window.__chessTimeLastEvents || typeof window.__chessTimeLastEvents !== "object") {
+    window.__chessTimeLastEvents = {};
+  }
+  window.__chessTimeLastEvents[name] = detail;
+  if (typeof window.dispatchEvent !== "function" || typeof CustomEvent !== "function") return;
+  window.dispatchEvent(new CustomEvent(name, { detail }));
+}
+
+function emitTimelineRender(card, plot, svgWidth, hasClockCurve) {
+  emitChessTimeEvent("chesstime:timelinerender", {
+    card,
+    plot,
+    svgWidth,
+    totalPlies: hasClockCurve || (currentGame && flatMoves.length > 0) ? flatMoves.length : 0,
+    hasClockCurve,
+  });
+}
+
+function emitMoveChange() {
+  const showAfter = isShowAfterMoveEnabled();
+  emitChessTimeEvent("chesstime:movechange", {
+    selectedMoveIndex,
+    stateIndex: getSelectedCurveStateIndex(selectedMoveIndex, flatMoves.length, showAfter),
+    showAfter,
+    displayOrientation,
+  });
+}
+
+function emitGameChange(pgn) {
+  emitChessTimeEvent("chesstime:gamechange", {
+    game: currentGame,
+    gameId: currentGame ? getGameId(currentGame) : null,
+    pgn: pgn || "",
+    flatMoves,
+    precomputedGame,
+    userColor,
+    displayOrientation,
+    username: sessionUsername,
+  });
+}
+
 function formatGameSelectDate(endTime) {
   if (!endTime) return "";
   const d = new Date(endTime * 1000);
@@ -415,6 +458,7 @@ function renderClockCurveCard() {
 
   if (!currentGame || !flatMoves || flatMoves.length === 0) {
     card.style.display = "none";
+    emitTimelineRender(card, null, 0, false);
     return;
   }
 
@@ -428,6 +472,7 @@ function renderClockCurveCard() {
 
   if (!curveData) {
     card.style.display = "none";
+    emitTimelineRender(card, null, 0, false);
     return;
   }
 
@@ -755,6 +800,7 @@ function renderClockCurveCard() {
     clockCurveUi.userDot = userDot;
 
     updateClockCurveSelection();
+    emitTimelineRender(card, plot, svgWidth, true);
   }
 
   drawCurveGeometry(measureSvgWidth());
@@ -931,6 +977,7 @@ function renderGameStatsCard() {
 
   if (!currentGame || !flatMoves || flatMoves.length === 0) {
     card.style.display = "none";
+    emitChessTimeEvent("chesstime:statsrender", { card, hasStats: false });
     return;
   }
 
@@ -939,6 +986,7 @@ function renderGameStatsCard() {
   const stats = computeGameTimeStats(flatMoves, { isDaily, troubleThresholdSec });
   if (stats.w.timedMoveCount === 0 && stats.b.timedMoveCount === 0) {
     card.style.display = "none";
+    emitChessTimeEvent("chesstime:statsrender", { card, hasStats: false });
     return;
   }
 
@@ -949,6 +997,9 @@ function renderGameStatsCard() {
     const sideStats = stats[color];
     const sideDiv = document.createElement("div");
     sideDiv.className = "stats-side";
+    if (typeof sideDiv.setAttribute === "function") {
+      sideDiv.setAttribute("data-color", color);
+    }
     if (color === userColor) sideDiv.classList.add("stats-side-user");
 
     const title = document.createElement("div");
@@ -1008,6 +1059,7 @@ function renderGameStatsCard() {
   }
 
   card.style.display = "grid";
+  emitChessTimeEvent("chesstime:statsrender", { card, hasStats: true });
 }
 
 function updateMoveNavigation() {
@@ -1137,6 +1189,7 @@ function renderSelectedMove(opts) {
   updateMoveNavigation();
   renderBoardForCurrentSelection();
   updateClockCurveSelection();
+  emitMoveChange();
 }
 
 function setSelectedMoveIndex(index, opts) {
@@ -1180,6 +1233,7 @@ function clearCurrentGameDisplay() {
   initialTimeSeconds = null;
   selectedMoveIndex = -1;
   displayOrientation = "w";
+  emitGameChange("");
   renderMovesList(flatMoves);
   renderClockCurveCard();
   renderGameStatsCard();
@@ -1525,6 +1579,7 @@ function onGameSelectChange(opts) {
   selectedMoveIndex = flatMoves.length > 0 ? 0 : -1;
   updateOpenGameLink();
   renderMovesList(flatMoves);
+  emitGameChange(pgn);
   renderClockCurveCard();
   renderGameStatsCard();
 
@@ -1557,6 +1612,7 @@ function stepSelectedMove(direction) {
 function flipBoardOrientation() {
   displayOrientation = displayOrientation === "w" ? "b" : "w";
   renderBoardForCurrentSelection();
+  emitMoveChange();
 }
 
 function isTextEditableTarget(target) {
@@ -1634,6 +1690,13 @@ function initMoveVisualizerPage() {
   pendingDeepLinkGameId = getGameIdFromUrl();
   const usernameFromUrl = getUsernameFromUrl();
   syncNavLinks(usernameFromUrl);
+  emitChessTimeEvent("chesstime:init", {
+    selectMoveIndex: (idx, opts) => setSelectedMoveIndex(idx, opts),
+    selectStateIndex: (sIdx) => {
+      const target = curveStateIndexToMoveIndex(sIdx, flatMoves.length, isShowAfterMoveEnabled());
+      setSelectedMoveIndex(target);
+    },
+  });
   if (usernameFromUrl) {
     el("username").value = usernameFromUrl;
     loadArchivesForUser(usernameFromUrl);
