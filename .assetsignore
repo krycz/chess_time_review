@@ -13,3 +13,5 @@ eslint.config.*
 **/*.test.js
 README.md
 wrangler.jsonc
+scripts
+
