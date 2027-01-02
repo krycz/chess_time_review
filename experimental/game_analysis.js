@@ -40,7 +40,8 @@
   function evalToUserWinPercent(evalObj, userColor) {
     if (!evalObj || typeof evalObj !== "object") return 50;
     let whiteWin = 50;
-    if (Number.isFinite(evalObj.mate)) whiteWin = mateToWinPercent(evalObj.mate);
+    if (evalObj.mate === 0 && Number.isFinite(evalObj.cp)) whiteWin = evalObj.cp > 0 ? 100 : 0;
+    else if (Number.isFinite(evalObj.mate)) whiteWin = mateToWinPercent(evalObj.mate);
     else if (Number.isFinite(evalObj.cp)) whiteWin = cpToWinPercent(evalObj.cp);
     return userColor === "b" ? 100 - whiteWin : whiteWin;
   }
@@ -78,7 +79,7 @@
   // candidates: [{ uci, probability, winProbability }] from opponent's POV after their reply.
   function computeOpponentBlunderRisk(candidates, baseWinPct) {
     if (!Array.isArray(candidates) || candidates.length === 0) {
-      return { blunderRisk: 0, practicalWinPct: 0.5, topReplies: [] };
+      return { blunderRisk: 0, practicalWinPct: 0.5, coveredProb: 0, topReplies: [] };
     }
     const base = Number.isFinite(baseWinPct) ? baseWinPct : 0.5;
     let blunderProb = 0;
@@ -101,6 +102,7 @@
     return {
       blunderRisk: clamp01(round3(blunderProb)),
       practicalWinPct: clamp01(round3(totalProb > 0 ? weightedPlayerWin / totalProb : 1 - base)),
+      coveredProb: clamp01(round3(totalProb)),
       topReplies,
     };
   }
@@ -131,7 +133,9 @@
   function formatEvalScore(evalObj) {
     if (!evalObj || typeof evalObj !== "object") return "—";
     if (Number.isFinite(evalObj.mate)) {
-      if (evalObj.mate === 0) return "M0";
+      if (evalObj.mate === 0) {
+        return Number.isFinite(evalObj.cp) ? (evalObj.cp > 0 ? "+#" : "-#") : "M0";
+      }
       return `${evalObj.mate > 0 ? "+" : "-"}M${Math.abs(evalObj.mate)}`;
     }
     if (Number.isFinite(evalObj.cp)) {
@@ -197,6 +201,9 @@
 
   function normalizeEngineEvalToWhitePov(parsed, sideToMove) {
     if (!parsed) return { cp: null, mate: null };
+    if (parsed.mate === 0) {
+      return { cp: sideToMove === "b" ? 10000 : -10000, mate: 0 };
+    }
     const mult = sideToMove === "b" ? -1 : 1;
     return {
       cp: Number.isFinite(parsed.cp) ? parsed.cp * mult : null,
@@ -407,11 +414,13 @@
   function makeSideInsightBucket(medianDuration) {
     const counts = {};
     const stateIndicesByKey = {};
+    const moveIndicesByKey = {};
     for (const k of INSIGHT_KEYS) {
       counts[k] = 0;
       stateIndicesByKey[k] = [];
+      moveIndicesByKey[k] = [];
     }
-    return { medianDuration, counts, stateIndicesByKey };
+    return { medianDuration, counts, stateIndicesByKey, moveIndicesByKey };
   }
 
   function buildGameInsights(plies, flatMoves, game) {
@@ -445,6 +454,7 @@
         if (tag && tag.key && Object.prototype.hasOwnProperty.call(bucket.counts, tag.key)) {
           bucket.counts[tag.key]++;
           bucket.stateIndicesByKey[tag.key].push(stateIdx);
+          bucket.moveIndicesByKey[tag.key].push(i);
         }
       }
       perMove.push({
@@ -462,6 +472,31 @@
     }
 
     return { isDaily, troubleThresholdSec, perMove, sides };
+  }
+
+  function buildStockfishPositionCommand(initialFen, fens, moveUcis, idx) {
+    const startFen = initialFen || (Array.isArray(fens) ? fens[0] : "");
+    if (!idx || idx <= 0) return `position fen ${startFen}`;
+    if (startFen && Array.isArray(moveUcis) && moveUcis.length >= idx) {
+      const prefix = moveUcis.slice(0, idx);
+      if (prefix.every((m) => typeof m === "string" && /^[a-h][1-8][a-h][1-8][qrbn]?$/i.test(m))) {
+        return `position fen ${startFen} moves ${prefix.join(" ")}`;
+      }
+    }
+    return `position fen ${(Array.isArray(fens) && fens[idx]) || startFen}`;
+  }
+
+  function getAnalysisEligibility(state) {
+    if (!state || !state.game) return { ok: false, reason: "No game loaded" };
+    if (state.game.rules && String(state.game.rules).toLowerCase() !== "chess") {
+      return { ok: false, reason: `Unsupported variant (${state.game.rules})` };
+    }
+    if (!state.pgn) return { ok: false, reason: "No PGN available" };
+    const pg = state.precomputedGame;
+    if (pg && Number.isInteger(pg.desyncedAt) && pg.desyncedAt >= 0) {
+      return { ok: false, reason: "Replay desynced (unsupported move)" };
+    }
+    return { ok: true, reason: "" };
   }
 
   // ── Client-Side IndexedDB Cache (with in-memory fallback) ──────────────────
@@ -503,12 +538,29 @@
       const db = await openDb();
       if (!db) return fallback();
       return new Promise((resolve) => {
+        let settled = false;
+        const finish = (val) => {
+          if (!settled) {
+            settled = true;
+            resolve(val);
+          }
+        };
         try {
-          const req = run(db.transaction([storeName], mode).objectStore(storeName));
-          req.onsuccess = () => resolve({ ok: true, result: req.result });
-          req.onerror = () => resolve({ ok: false, result: null });
+          const tx = db.transaction([storeName], mode);
+          const req = run(tx.objectStore(storeName));
+          let reqResult = null;
+          req.onsuccess = () => {
+            reqResult = req.result;
+            if (mode !== "readwrite") finish({ ok: true, result: reqResult });
+          };
+          req.onerror = () => finish({ ok: false, result: null });
+          tx.onerror = () => finish({ ok: false, result: null });
+          tx.onabort = () => finish({ ok: false, result: null });
+          if (mode === "readwrite") {
+            tx.oncomplete = () => finish({ ok: true, result: reqResult });
+          }
         } catch (_err) {
-          resolve({ ok: false, result: null });
+          finish({ ok: false, result: null });
         }
       });
     }
@@ -631,13 +683,16 @@
     worker.postMessage("uci");
 
     return {
-      async evaluate(fen, depth, multipv) {
+      async evaluate(positionCmdOrFen, depth, multipv) {
         await readyPromise;
         if (terminated) throw new Error("Stockfish worker terminated");
         return new Promise((resolve, reject) => {
           currentJob = { lines: new Map(), resolve, reject };
           worker.postMessage(`setoption name MultiPV value ${Math.max(1, multipv || 1)}`);
-          worker.postMessage(`position fen ${fen}`);
+          const cmd = typeof positionCmdOrFen === "string" && positionCmdOrFen.startsWith("position ")
+            ? positionCmdOrFen
+            : `position fen ${positionCmdOrFen}`;
+          worker.postMessage(cmd);
           worker.postMessage(`go depth ${Math.max(1, depth || 10)}`);
         });
       },
@@ -757,7 +812,11 @@
     ],
   };
 
-  const getActiveGameKey = () => (gameState && gameState.gameId ? `chesscom:${gameState.gameId}` : null);
+  const getActiveGameKey = () => {
+    if (!gameState || !gameState.gameId) return null;
+    const color = gameState.userColor === "b" ? "b" : "w";
+    return `chesscom:${gameState.gameId}:${color}`;
+  };
 
   function getTotalPlies() {
     if (currentAnalysis && currentAnalysis.plies.length > 1) return currentAnalysis.plies.length - 1;
@@ -765,6 +824,7 @@
   }
 
   function getFensAndMoveUcis() {
+    if (!getAnalysisEligibility(gameState).ok) return { fens: [], moveUcis: [] };
     const pg = gameState && gameState.precomputedGame;
     if (!pg || !Array.isArray(pg.plies)) return { fens: [], moveUcis: [] };
     const flatMoves = (gameState && gameState.flatMoves) || [];
@@ -796,13 +856,22 @@
 
   function syncActionButtons() {
     const isCached = Boolean(currentAnalysis && currentAnalysis.cached);
+    const maiaFailed = Boolean(
+      isCached &&
+      currentAnalysis.engineMeta &&
+      currentAnalysis.engineMeta.maiaStatus === "failed" &&
+      maiaEnabled
+    );
+    const eligible = getAnalysisEligibility(gameState).ok && Boolean(getActiveGameKey());
     if (analyzeBtn) {
-      analyzeBtn.disabled = isAnalyzing;
-      analyzeBtn.textContent = "Analyze";
-      if (analyzeBtn.classList) analyzeBtn.classList.toggle("analysis-hidden", isCached && !isAnalyzing);
+      analyzeBtn.disabled = isAnalyzing || !eligible;
+      analyzeBtn.textContent = maiaFailed ? "Retry Maia" : "Analyze";
+      if (analyzeBtn.classList) {
+        analyzeBtn.classList.toggle("analysis-hidden", isCached && !maiaFailed && !isAnalyzing);
+      }
     }
     if (reanalyzeBtn) {
-      reanalyzeBtn.disabled = isAnalyzing || !getActiveGameKey();
+      reanalyzeBtn.disabled = isAnalyzing || !eligible;
     }
   }
 
@@ -964,19 +1033,23 @@
             const count = sideInsights.counts[key] || 0;
             if (count <= 0) continue;
             const meta = INSIGHT_META[key];
-            const indices = sideInsights.stateIndicesByKey[key] || [];
+            const moveIndices = (sideInsights.moveIndicesByKey && sideInsights.moveIndicesByKey[key]) || [];
             const chip = h("button", {
               type: "button",
               class: `analysis-stat-chip analysis-insight-${meta.tone}`,
               title: `${meta.title} (click to jump)`,
               on: {
                 click: () => {
-                  if (indices.length === 0) return;
+                  if (moveIndices.length === 0) return;
                   const cursorKey = `${color}:${key}`;
                   const prev = statsChipCursors.has(cursorKey) ? statsChipCursors.get(cursorKey) : -1;
-                  const next = (prev + 1) % indices.length;
+                  const next = (prev + 1) % moveIndices.length;
                   statsChipCursors.set(cursorKey, next);
-                  navCallbacks.selectStateIndex(indices[next]);
+                  if (typeof navCallbacks.selectMoveIndex === "function") {
+                    navCallbacks.selectMoveIndex(moveIndices[next]);
+                  } else {
+                    navCallbacks.selectStateIndex(moveIndices[next] + 1);
+                  }
                 },
               },
             }, `${meta.icon} ${count} ${meta.short}`);
@@ -1103,10 +1176,11 @@
         }, svgNode("title", null, `Ply ${idx}: ${p.sym || ""} (-${p.loss || 0}%)`)));
       }
       if (Number.isFinite(p.oppRisk) && p.oppRisk >= 0.3) {
+        const covNote = Number.isFinite(p.oppRiskCov) ? ` (top 5 replies, ${Math.round(p.oppRiskCov * 100)}% prob)` : "";
         svg.appendChild(svgNode("rect", {
           class: "analysis-marker-trap", x: (cx - 2.5).toFixed(2),
           y: (plot.bottom - 5).toFixed(2), width: "5", height: "5", rx: "1",
-        }, svgNode("title", null, `High opp blunder risk: ${Math.round(p.oppRisk * 100)}%`)));
+        }, svgNode("title", null, `High opp blunder risk: ≥${Math.round(p.oppRisk * 100)}%${covNote}`)));
       }
       const mi = idx > 0 && cachedInsights ? cachedInsights.perMove[idx - 1] : null;
       if (mi && mi.creativeTag) {
@@ -1193,7 +1267,7 @@
     plies.forEach((p, idx) => {
       if (!p) return;
       if (Number.isFinite(p.pPlayed)) pPoints.push({ idx, y: p.pPlayed * 100 });
-      if (Number.isFinite(p.oppRisk)) riskPlies.push({ idx, oppRisk: p.oppRisk });
+      if (Number.isFinite(p.oppRisk)) riskPlies.push({ idx, oppRisk: p.oppRisk, oppRiskCov: p.oppRiskCov });
     });
 
     if (pPoints.length === 0 && riskPlies.length === 0) {
@@ -1204,6 +1278,7 @@
     const plotW = Math.max(1, plot.right - plot.left);
     const barW = Math.max(3, Math.min(8, (plotW / Math.max(1, totalPlies)) * 1.4));
     for (const rp of riskPlies) {
+      const covNote = Number.isFinite(rp.oppRiskCov) ? ` (top 5 replies, ${Math.round(rp.oppRiskCov * 100)}% prob)` : "";
       drawSvgBar(
         svg,
         xOf(rp.idx),
@@ -1211,7 +1286,7 @@
         plot.bottom,
         yOf(rp.oppRisk * 100),
         "analysis-risk-bar",
-        `Ply ${rp.idx}: Opp blunder risk ${Math.round(rp.oppRisk * 100)}%`
+        `Ply ${rp.idx}: Opp blunder risk ≥${Math.round(rp.oppRisk * 100)}%${covNote}`
       );
     }
 
@@ -1239,6 +1314,15 @@
     });
   }
 
+  function isOpponentToMoveAtPly(sIdx) {
+    if (sIdx <= 0) return false;
+    const pg = gameState && gameState.precomputedGame;
+    const fenAfter = pg && Array.isArray(pg.plies) && pg.plies[sIdx - 1] ? pg.plies[sIdx - 1].fenAfter : null;
+    if (!fenAfter) return false;
+    const userColor = gameState && gameState.userColor === "b" ? "b" : "w";
+    return getSideToMoveFromFen(fenAfter) !== userColor;
+  }
+
   function drawEvalChart() {
     if (!svgEl) return;
     const totalPlies = getTotalPlies();
@@ -1258,6 +1342,7 @@
 
     svgEl.innerHTML = "";
     svgEl.setAttribute("viewBox", `0 0 ${svgWidth} ${SVG_HEIGHT}`);
+    svgEl.setAttribute("aria-valuemax", String(totalPlies));
 
     if (activeLens === "clock") {
       drawClockLens(svgEl, xOf, plot, userColor, totalPlies);
@@ -1279,6 +1364,7 @@
     const x = (currentPlot.left + (sIdx / Math.max(1, totalPlies)) * Math.max(1, currentPlot.right - currentPlot.left)).toFixed(2);
     playheadEl.setAttribute("x1", x);
     playheadEl.setAttribute("x2", x);
+    if (svgEl) svgEl.setAttribute("aria-valuenow", String(sIdx));
 
     readoutEl.innerHTML = "";
     const p = currentAnalysis && currentAnalysis.plies[sIdx];
@@ -1300,8 +1386,11 @@
     if (mi) {
       for (const tag of [mi.taxonomy, mi.clockTag, mi.creativeTag, mi.trapTag]) {
         if (tag) {
-          primary.appendChild(h("span", { class: `analysis-readout-pill analysis-insight-${tag.tone}` },
-            `${tag.icon} ${tag.label}`));
+          const props = { class: `analysis-readout-pill analysis-insight-${tag.tone}` };
+          if (tag.key === "trap" && Number.isFinite(p.oppRiskCov)) {
+            props.title = `Lower bound across top 5 likely human replies (${Math.round(p.oppRiskCov * 100)}% of move probability)`;
+          }
+          primary.appendChild(h("span", props, `${tag.icon} ${tag.label}`));
         }
       }
     }
@@ -1325,12 +1414,32 @@
     readoutEl.appendChild(primary);
 
     if (Array.isArray(p.replies) && p.replies.length > 0) {
+      const covNote = Number.isFinite(p.oppRiskCov)
+        ? ` (top 5, ${Math.round(p.oppRiskCov * 100)}% prob)`
+        : "";
       readoutEl.appendChild(h("div", { class: "analysis-replies" },
-        h("span", null, "Likely human replies:"),
+        h("span", null, `Likely human replies${covNote}:`),
         p.replies.slice(0, 4).map((r) =>
           h("span", r.isBlunder ? { class: "analysis-reply-blunder" } : null,
             `${r.uci} ${Math.round(r.p * 100)}%${r.isBlunder ? " (blunder)" : ""}`)
         )
+      ));
+    } else if (
+      activeLens === "human" &&
+      !isAnalyzing &&
+      maiaEnabled &&
+      !maiaInstance &&
+      currentAnalysis &&
+      currentAnalysis.cached &&
+      !Number.isFinite(p.oppRisk) &&
+      isOpponentToMoveAtPly(sIdx)
+    ) {
+      readoutEl.appendChild(h("div", { class: "analysis-replies" },
+        h("button", {
+          type: "button",
+          class: "analysis-inline-action",
+          on: { click: () => maybeFetchOnDemandMaiaReplies(sIdx, { allowLoad: true }) },
+        }, "Check human replies (loads Maia-3)")
       ));
     }
 
@@ -1440,7 +1549,12 @@
       const maiaCb = h("input", {
         type: "checkbox",
         checked: maiaEnabled,
-        on: { change: () => { maiaEnabled = Boolean(maiaCb.checked); } },
+        on: {
+          change: () => {
+            maiaEnabled = Boolean(maiaCb.checked);
+            syncActionButtons();
+          },
+        },
       });
 
       popoverEl = h("div", { class: "analysis-popover analysis-hidden", role: "group", "aria-label": "Analysis options" },
@@ -1465,8 +1579,13 @@
       svgEl = svgNode("svg", {
         class: "analysis-svg",
         viewBox: `0 0 600 ${SVG_HEIGHT}`,
-        role: "img",
-        "aria-label": "Evaluation and Maia human win probability timeline",
+        tabindex: "0",
+        role: "slider",
+        "aria-orientation": "horizontal",
+        "aria-label": "Analysis timeline",
+        "aria-valuemin": "0",
+        "aria-valuemax": String(getTotalPlies()),
+        "aria-valuenow": "0",
       });
       svgEl.addEventListener("click", (e) => {
         if (!e || !Number.isFinite(e.clientX) || typeof svgEl.getBoundingClientRect !== "function") return;
@@ -1477,6 +1596,22 @@
         const frac = (clampedX - currentPlot.left) / Math.max(1, currentPlot.right - currentPlot.left);
         const total = getTotalPlies();
         navCallbacks.selectStateIndex(Math.max(0, Math.min(total, Math.round(frac * total))));
+      });
+      svgEl.addEventListener("keydown", (e) => {
+        if (!e || e.metaKey || e.ctrlKey || e.altKey) return;
+        const total = getTotalPlies();
+        const cur = Math.max(0, Math.min(total, moveState.stateIndex || 0));
+        let next = null;
+        if (e.key === "ArrowLeft" || e.key === "ArrowDown") next = cur - 1;
+        else if (e.key === "ArrowRight" || e.key === "ArrowUp") next = cur + 1;
+        else if (e.key === "PageDown") next = cur - 10;
+        else if (e.key === "PageUp") next = cur + 10;
+        else if (e.key === "Home") next = 0;
+        else if (e.key === "End") next = total;
+        if (next === null) return;
+        if (typeof e.preventDefault === "function") e.preventDefault();
+        if (typeof e.stopPropagation === "function") e.stopPropagation();
+        navCallbacks.selectStateIndex(Math.max(0, Math.min(total, next)));
       });
 
       readoutEl = h("div", { class: "analysis-readout" });
@@ -1547,23 +1682,27 @@
     return computeOpponentBlunderRisk(res.candidates || [], res.winProbability);
   }
 
-  async function maybeFetchOnDemandMaiaReplies(sIdx) {
-    if (isAnalyzing || !maiaEnabled || !maiaInstance || !currentAnalysis || sIdx <= 0) return;
+  async function maybeFetchOnDemandMaiaReplies(sIdx, opts) {
+    const allowLoad = Boolean(opts && opts.allowLoad);
+    if (isAnalyzing || !maiaEnabled || !currentAnalysis || !currentAnalysis.cached || sIdx <= 0) return;
     const p = currentAnalysis.plies[sIdx];
     if (!p || Number.isFinite(p.oppRisk) || onDemandRiskInFlight.has(sIdx)) return;
-    const pg = gameState && gameState.precomputedGame;
-    const fenAfter = pg && Array.isArray(pg.plies) && pg.plies[sIdx - 1] ? pg.plies[sIdx - 1].fenAfter : null;
-    const userColor = gameState && gameState.userColor === "b" ? "b" : "w";
-    if (!fenAfter || getSideToMoveFromFen(fenAfter) === userColor) return;
+    if (!isOpponentToMoveAtPly(sIdx)) return;
+    if (!maiaInstance && !allowLoad) return;
     const { fens } = getFensAndMoveUcis();
     if (!fens[sIdx]) return;
 
     onDemandRiskInFlight.add(sIdx);
     const gen = runGeneration;
     try {
+      if (!maiaInstance) {
+        await ensureMaiaLoaded();
+        if (gen !== runGeneration || !maiaEnabled || !currentAnalysis || !currentAnalysis.cached) return;
+      }
       const risk = await computePlyOpponentRisk(sIdx, fens, getGameRatings(gameState && gameState.game));
-      if (gen !== runGeneration || !currentAnalysis || !currentAnalysis.plies[sIdx]) return;
+      if (gen !== runGeneration || !currentAnalysis || !currentAnalysis.cached || !currentAnalysis.plies[sIdx]) return;
       currentAnalysis.plies[sIdx].oppRisk = risk.blunderRisk;
+      currentAnalysis.plies[sIdx].oppRiskCov = risk.coveredProb;
       currentAnalysis.plies[sIdx].replies = risk.topReplies;
       currentAnalysis.summary = buildSummaryFromPlies(currentAnalysis.plies, gameState.flatMoves);
       await persistCurrentAnalysis();
@@ -1583,9 +1722,11 @@
   async function checkCachedAnalysisForGame() {
     resetAnalysisState();
     ensurePanelMounted();
+    const elig = getAnalysisEligibility(gameState);
     const gameKey = getActiveGameKey();
-    if (!gameKey || !gameState || !gameState.pgn) {
-      setPanelStatus("Not available");
+    if (!elig.ok || !gameKey) {
+      setPanelStatus(elig.reason || "Not available");
+      syncActionButtons();
       return;
     }
     const gen = runGeneration;
@@ -1607,7 +1748,11 @@
           cached: true,
         };
         const depthLabel = (data.engineMeta && data.engineMeta.depth) || "?";
-        setPanelStatus(`Cached locally ✓ (d${depthLabel})`, "cached");
+        if (data.engineMeta && data.engineMeta.maiaStatus === "failed") {
+          setPanelStatus(`Cached (d${depthLabel}, Maia failed)`, "error");
+        } else {
+          setPanelStatus(`Cached locally ✓ (d${depthLabel})`, "cached");
+        }
       } else {
         setPanelStatus("Not analyzed");
       }
@@ -1622,12 +1767,14 @@
       maiaProgressAllowed = true;
       const maia = await ensureMaiaLoaded();
       maiaProgressAllowed = false;
-      if (gen !== runGeneration) return;
+      if (gen !== runGeneration) return false;
       const batchInputs = fens.map((_, idx) => buildMaiaInput(fens, idx, ratings));
       const results = await maia.predictBatch(batchInputs, { maxBatchSize: 16, topK: 0, onError: "collect" });
-      if (gen !== runGeneration) return;
+      if (gen !== runGeneration) return false;
+      let validCount = 0;
       results.forEach((r, idx) => {
         if (!r || r instanceof Error) return;
+        validCount++;
         const side = getSideToMoveFromFen(fens[idx]);
         plies[idx].maiaWin = round3(side === userColor ? r.winProbability : (1 - r.winProbability));
         plies[idx].mBest = r.bestMove || null;
@@ -1637,19 +1784,37 @@
           if (Number.isFinite(prob)) plies[idx].pPlayed = round3(prob);
         }
       });
-      recomputeInsights();
-      drawEvalChart();
-      renderGameStatsSummary();
+      if (validCount > 0) {
+        recomputeInsights();
+        drawEvalChart();
+        renderGameStatsSummary();
+        return true;
+      }
+      return false;
     } catch (_err) {
       maiaProgressAllowed = false;
+      return false;
     }
   }
 
   async function runFullAnalysis(forceRefresh) {
     if (isAnalyzing) return;
+    const elig = getAnalysisEligibility(gameState);
+    if (!elig.ok) {
+      setPanelStatus(elig.reason, "error");
+      syncActionButtons();
+      return;
+    }
     const gameKey = getActiveGameKey();
-    if (!gameKey || !gameState || !gameState.pgn) return;
-    if (currentAnalysis && currentAnalysis.cached && !forceRefresh) return;
+    if (!gameKey) return;
+    const maiaNeedsRetry = Boolean(
+      currentAnalysis &&
+      currentAnalysis.cached &&
+      currentAnalysis.engineMeta &&
+      currentAnalysis.engineMeta.maiaStatus === "failed" &&
+      maiaEnabled
+    );
+    if (currentAnalysis && currentAnalysis.cached && !forceRefresh && !maiaNeedsRetry) return;
 
     const { fens, moveUcis } = getFensAndMoveUcis();
     if (fens.length === 0) {
@@ -1679,7 +1844,8 @@
           stockfishVersion: STOCKFISH_VERSION,
           depth: PASS1_DEPTH,
           multipv: 1,
-          maiaModel: maiaEnabled ? "maia3-5m" : "",
+          maiaModel: "",
+          maiaStatus: maiaEnabled ? "pending" : "disabled",
           selfElo: userColor === "w" ? ratings.white : ratings.black,
           oppoElo: userColor === "w" ? ratings.black : ratings.white,
         },
@@ -1691,7 +1857,7 @@
 
       const maiaTask = maiaEnabled
         ? runMaiaBatchPass(fens, moveUcis, ratings, userColor, plies, gen)
-        : Promise.resolve();
+        : Promise.resolve(false);
 
       const hwPool = Math.min(4, Math.max(2, Math.floor(((typeof navigator !== "undefined" && navigator.hardwareConcurrency) || 4) / 2)));
       const poolSize = Math.max(1, Math.min(hwPool, fens.length));
@@ -1709,7 +1875,8 @@
             const pos = next++;
             if (pos >= indices.length) return;
             const idx = indices[pos];
-            const res = await worker.evaluate(fens[idx], depth, multipv);
+            const posCmd = buildStockfishPositionCommand(fens[0], fens, moveUcis, idx);
+            const res = await worker.evaluate(posCmd, depth, multipv);
             if (gen !== runGeneration) return;
             applyStockfishEval(plies[idx], res, getSideToMoveFromFen(fens[idx]), depth);
             done++;
@@ -1733,23 +1900,31 @@
       await runPass(orderIndicesBySwing(plies, moveState.stateIndex), PASS2_DEPTH, PASS2_MULTIPV, "Pass 2 (d15)");
       if (gen !== runGeneration) return;
 
-      await maiaTask;
+      const maiaOk = await maiaTask;
       if (gen !== runGeneration) return;
 
-      if (maiaEnabled && maiaInstance) {
+      if (maiaEnabled) {
+        currentAnalysis.engineMeta.maiaStatus = maiaOk ? "ok" : "failed";
+        currentAnalysis.engineMeta.maiaModel = maiaOk ? "maia3-5m" : "";
+      }
+
+      if (maiaEnabled && maiaOk && maiaInstance) {
         const oppIndices = selectTopDivergentOpponentPlies(plies, fens, userColor, 8);
         for (let i = 0; i < oppIndices.length; i++) {
           if (gen !== runGeneration) return;
           setPanelStatus(`Maia blunder risk ${i + 1}/${oppIndices.length}...`);
           try {
             const risk = await computePlyOpponentRisk(oppIndices[i], fens, ratings);
+            if (gen !== runGeneration) return;
             plies[oppIndices[i]].oppRisk = risk.blunderRisk;
+            plies[oppIndices[i]].oppRiskCov = risk.coveredProb;
             plies[oppIndices[i]].replies = risk.topReplies;
           } catch (_err) {
             /* skip position on error */
           }
         }
       }
+      if (gen !== runGeneration) return;
 
       enrichMoveClassifications(plies, gameState.flatMoves, moveUcis);
       currentAnalysis.summary = buildSummaryFromPlies(plies, gameState.flatMoves);
@@ -1760,7 +1935,11 @@
       if (gen !== runGeneration) return;
       if (saved) {
         currentAnalysis.cached = true;
-        setPanelStatus(`Cached locally ✓ (d${PASS2_DEPTH})`, "cached");
+        if (maiaEnabled && !maiaOk) {
+          setPanelStatus(`Cached (d${PASS2_DEPTH}, Maia failed)`, "error");
+        } else {
+          setPanelStatus(`Cached locally ✓ (d${PASS2_DEPTH})`, "cached");
+        }
       } else {
         setPanelStatus(`Done (d${PASS2_DEPTH}, cache unavailable)`, "error");
       }
@@ -1892,6 +2071,9 @@
     computeSideMedianDuration,
     computeMoveInsights,
     buildGameInsights,
+    normalizeEngineEvalToWhitePov,
+    buildStockfishPositionCommand,
+    getAnalysisEligibility,
   };
 
   if (globalScope && typeof globalScope === "object") globalScope.ChessTimeExperimentalAnalysis = exported;

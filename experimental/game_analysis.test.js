@@ -563,7 +563,7 @@ describe("experimental/game_analysis.js pure evaluation and Maia blunder-risk ma
     const pgnSha256 = await analysis.computePgnSha256(pgn);
     const cacheStore = analysis.createAnalysisCacheStore({ indexedDB: null });
     await cacheStore.put({
-      gameKey: "chesscom:999",
+      gameKey: "chesscom:999:w",
       pgnSha256,
       schemaVersion: 1,
       engineMeta: { depth: 15 },
@@ -578,11 +578,15 @@ describe("experimental/game_analysis.js pure evaluation and Maia blunder-risk ma
     });
 
     const selectedStates = [];
+    const selectedMoves = [];
     try {
       analysis.mount({
         cacheStore,
         events: {
-          "chesstime:init": { selectMoveIndex: () => {}, selectStateIndex: (s) => selectedStates.push(s) },
+          "chesstime:init": {
+            selectMoveIndex: (m) => selectedMoves.push(m),
+            selectStateIndex: (s) => selectedStates.push(s),
+          },
           "chesstime:timelinerender": { card, plot: null, svgWidth: 0, totalPlies: 4, hasClockCurve: false },
           "chesstime:gamechange": {
             game: { time_class: "blitz", white: { rating: 1500 }, black: { rating: 1500 } },
@@ -611,12 +615,25 @@ describe("experimental/game_analysis.js pure evaluation and Maia blunder-risk ma
       );
       expect(Object.keys(docListeners)).toEqual(expect.arrayContaining(["click", "keydown"]));
 
-      // #gameStatsCard received accuracy + clickable insight chips for White.
+      // #gameStatsCard received accuracy + clickable insight chips for White (navigates by 0-based moveIdx).
       expect(statsCard.querySelectorAll(".analysis-stats-row")).toHaveLength(2);
       const chips = findAll(whiteSide, (n) => n.className.includes("analysis-stat-chip"));
       expect(chips.length).toBeGreaterThanOrEqual(1);
       chips[0].dispatch("click", {});
-      expect(selectedStates.length).toBe(1);
+      // Priority key order puts "rushed" first: White's move 2 Qh5 is moveIdx 2 (stateIdx 3).
+      expect(selectedMoves).toEqual([2]);
+      expect(selectedStates).toEqual([]);
+
+      // Timeline SVG exposes slider semantics and keyboard controls.
+      const svgSlider = findAll(card, (n) => n.getAttribute("role") === "slider")[0];
+      expect(svgSlider).toBeDefined();
+      expect(svgSlider.getAttribute("tabindex")).toBe("0");
+      expect(svgSlider.getAttribute("aria-valuemin")).toBe("0");
+      expect(svgSlider.getAttribute("aria-valuemax")).toBe("4");
+      svgSlider.dispatch("keydown", { key: "ArrowRight", preventDefault() {}, stopPropagation() {} });
+      svgSlider.dispatch("keydown", { key: "End", preventDefault() {}, stopPropagation() {} });
+      svgSlider.dispatch("keydown", { key: "Home", preventDefault() {}, stopPropagation() {} });
+      expect(selectedStates).toEqual([1, 4, 0]);
 
       // Switching lenses updates aria-selected, roving tabindex, and SVG contents.
       const tabs = findAll(card, (n) => n.getAttribute("role") === "tab");
@@ -790,6 +807,239 @@ describe("experimental/game_analysis.js pure evaluation and Maia blunder-risk ma
       global.window = origWin;
       global.document = origDoc;
       global.ResizeObserver = origRO;
+    }
+  });
+
+  test("Copilot fixes: mate 0 normalization, coveredProb, repetition history, and eligibility", () => {
+    // White delivers checkmate (Black to move, score mate 0).
+    const whiteMates = analysis.normalizeEngineEvalToWhitePov({ cp: null, mate: 0 }, "b");
+    expect(whiteMates).toEqual({ cp: 10000, mate: 0 });
+    expect(analysis.evalToUserWinPercent(whiteMates, "w")).toBe(100);
+    expect(analysis.evalToUserWinPercent(whiteMates, "b")).toBe(0);
+    expect(analysis.formatEvalScore(whiteMates)).toBe("+#");
+
+    // Black delivers checkmate (White to move, score mate 0).
+    const blackMates = analysis.normalizeEngineEvalToWhitePov({ cp: null, mate: 0 }, "w");
+    expect(blackMates).toEqual({ cp: -10000, mate: 0 });
+    expect(analysis.evalToUserWinPercent(blackMates, "w")).toBe(0);
+    expect(analysis.evalToUserWinPercent(blackMates, "b")).toBe(100);
+    expect(analysis.formatEvalScore(blackMates)).toBe("-#");
+
+    // Alternative mating move (not engine's #1 mate move) still gets 0% loss / "best".
+    const matePliesW = [
+      { cp: null, mate: 1, best: "d1h5", d: 15 },
+      { ...whiteMates, best: null, d: 15 },
+    ];
+    analysis.enrichMoveClassifications(matePliesW, [{ color: "w", san: "Qd8#" }], ["d1d8"]);
+    expect(matePliesW[1].cls).toBe("best");
+    expect(matePliesW[1].loss).toBe(0);
+
+    const matePliesB = [
+      { cp: null, mate: -1, best: "d8h4", d: 15 },
+      { ...blackMates, best: null, d: 15 },
+    ];
+    analysis.enrichMoveClassifications(matePliesB, [{ color: "b", san: "Qd1#" }], ["d8d1"]);
+    expect(matePliesB[1].cls).toBe("best");
+    expect(matePliesB[1].loss).toBe(0);
+
+    // computeOpponentBlunderRisk exposes coveredProb.
+    const risk = analysis.computeOpponentBlunderRisk(
+      [
+        { uci: "e7e5", probability: 0.4, winProbability: 0.5 },
+        { uci: "g7g5", probability: 0.25, winProbability: 0.2 },
+      ],
+      0.5
+    );
+    expect(risk.coveredProb).toBeCloseTo(0.65, 3);
+    expect(analysis.computeOpponentBlunderRisk([], 0.5).coveredProb).toBe(0);
+
+    // buildStockfishPositionCommand preserves repetition history and falls back when incomplete.
+    const initFen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+    const fens = [initFen, "fen1", "fen2"];
+    expect(analysis.buildStockfishPositionCommand(initFen, fens, ["e2e4", "e7e5"], 0)).toBe(`position fen ${initFen}`);
+    expect(analysis.buildStockfishPositionCommand(initFen, fens, ["e2e4", "e7e5"], 2)).toBe(`position fen ${initFen} moves e2e4 e7e5`);
+    expect(analysis.buildStockfishPositionCommand(initFen, fens, ["e2e4", ""], 2)).toBe("position fen fen2");
+
+    // getAnalysisEligibility rejects unsupported variants and desynchronized replays.
+    expect(analysis.getAnalysisEligibility({ game: { rules: "chess960" }, pgn: "1. e4 e5" }).ok).toBe(false);
+    expect(analysis.getAnalysisEligibility({
+      game: { rules: "chess" },
+      pgn: "1. e4 e5",
+      precomputedGame: { desyncedAt: 3 },
+    }).ok).toBe(false);
+    expect(analysis.getAnalysisEligibility({
+      game: { rules: "chess" },
+      pgn: "1. e4 e5",
+      precomputedGame: { desyncedAt: -1 },
+    }).ok).toBe(true);
+    expect(analysis.getAnalysisEligibility({ game: {}, pgn: "1. e4 e5" }).ok).toBe(true);
+  });
+
+  test("Copilot fix: IndexedDB put waits for tx.oncomplete and returns false on tx.onabort", async () => {
+    let lastTx = null;
+    let lastReq = null;
+    const mockDb = {
+      objectStoreNames: { contains: () => true },
+      transaction: () => {
+        lastTx = {
+          oncomplete: null,
+          onerror: null,
+          onabort: null,
+          objectStore: () => ({
+            put: () => {
+              lastReq = { onsuccess: null, onerror: null, result: "k" };
+              return lastReq;
+            },
+          }),
+        };
+        return lastTx;
+      },
+    };
+    const mockIdb = {
+      open: () => {
+        const req = { result: mockDb, onupgradeneeded: null, onsuccess: null, onerror: null, onblocked: null };
+        setTimeout(() => req.onsuccess && req.onsuccess(), 0);
+        return req;
+      },
+    };
+
+    const store = analysis.createAnalysisCacheStore({ indexedDB: mockIdb });
+    const putPromise = store.put({ gameKey: "chesscom:1:w", pgnSha256: "a".repeat(64) });
+    let resolved = false;
+    putPromise.then(() => { resolved = true; });
+    await new Promise((r) => setTimeout(r, 10));
+    lastReq.onsuccess();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(resolved).toBe(false);
+    lastTx.onabort();
+    expect(await putPromise).toBe(false);
+
+    const putOkPromise = store.put({ gameKey: "chesscom:2:w", pgnSha256: "a".repeat(64) });
+    await new Promise((r) => setTimeout(r, 10));
+    lastReq.onsuccess();
+    lastTx.oncomplete();
+    expect(await putOkPromise).toBe(true);
+  });
+
+  test("Copilot fix: cache key isolates viewer color and failed Maia record keeps Retry Maia visible", async () => {
+    const makeEl = (tag) => {
+      const node = {
+        tagName: tag.toUpperCase(),
+        children: [],
+        style: { display: "" },
+        attributes: {},
+        className: "",
+        textContent: "",
+        innerHTML: "",
+        parentNode: null,
+        isConnected: true,
+        clientWidth: 400,
+        classList: {
+          classes: new Set(),
+          add(...cs) { cs.forEach((c) => this.classes.add(c)); },
+          remove(...cs) { cs.forEach((c) => this.classes.delete(c)); },
+          contains(c) { return this.classes.has(c); },
+          toggle(c, force) {
+            const next = force === undefined ? !this.classes.has(c) : Boolean(force);
+            if (next) this.classes.add(c);
+            else this.classes.delete(c);
+          },
+        },
+        setAttribute(k, v) { this.attributes[k] = String(v); },
+        getAttribute(k) { return this.attributes[k] ?? null; },
+        addEventListener() {},
+        removeEventListener() {},
+        appendChild(child) { child.parentNode = this; this.children.push(child); },
+        append(...nodes) {
+          nodes.forEach((n) => {
+            if (typeof n === "object" && n) this.appendChild(n);
+            else if (n != null) this.textContent += String(n);
+          });
+        },
+        removeChild(child) { this.children = this.children.filter((c) => c !== child); child.parentNode = null; },
+        querySelectorAll() { return []; },
+        querySelector() { return null; },
+      };
+      return node;
+    };
+    const findAll = (root, pred, out = []) => {
+      for (const ch of root.children || []) {
+        if (pred(ch)) out.push(ch);
+        findAll(ch, pred, out);
+      }
+      return out;
+    };
+
+    const card = makeEl("div");
+    const winListeners = {};
+    const origWin = global.window;
+    const origDoc = global.document;
+    global.window = {
+      addEventListener(n, fn) { winListeners[n] = fn; },
+      removeEventListener(n, fn) { if (winListeners[n] === fn) delete winListeners[n]; },
+      __chessTimeLastEvents: {},
+    };
+    global.document = {
+      getElementById: (id) => (id === "clockCurveCard" ? card : null),
+      createElement: (tag) => makeEl(tag),
+      createElementNS: (_ns, tag) => makeEl(tag),
+      addEventListener() {},
+      removeEventListener() {},
+    };
+
+    const pgn = "1. e4 e5";
+    const pgnSha256 = await analysis.computePgnSha256(pgn);
+    const cacheStore = analysis.createAnalysisCacheStore({ indexedDB: null });
+    await cacheStore.put({
+      gameKey: "chesscom:555:w",
+      pgnSha256,
+      schemaVersion: 1,
+      engineMeta: { depth: 15, maiaStatus: "failed", maiaModel: "" },
+      summary: { whiteAccuracy: 90, blackAccuracy: 90, whiteBlunders: 0, blackBlunders: 0, whiteMistakes: 0, blackMistakes: 0 },
+      plies: [{ cp: 20, mate: null, best: "e2e4", d: 15 }],
+    });
+
+    try {
+      analysis.mount({
+        cacheStore,
+        events: {
+          "chesstime:timelinerender": { card, plot: null, svgWidth: 0, totalPlies: 2, hasClockCurve: false },
+          "chesstime:gamechange": {
+            game: { time_class: "blitz", white: { rating: 1500 }, black: { rating: 1500 } },
+            gameId: "555",
+            pgn,
+            flatMoves: [{ color: "w", san: "e4" }, { color: "b", san: "e5" }],
+            precomputedGame: { initialFen: "", plies: [] },
+            userColor: "w",
+          },
+        },
+      });
+      await new Promise((r) => setTimeout(r, 20));
+
+      const status = findAll(card, (n) => n.className.includes("analysis-status"))[0];
+      expect(status.textContent).toBe("Cached (d15, Maia failed)");
+      const retryBtn = findAll(card, (n) => n.tagName === "BUTTON" && n.textContent === "Retry Maia")[0];
+      expect(retryBtn).toBeDefined();
+      expect(retryBtn.classList.contains("analysis-hidden")).toBe(false);
+
+      // Opening the same game from Black's perspective misses White's cache key.
+      winListeners["chesstime:gamechange"]({
+        detail: {
+          game: { time_class: "blitz", white: { rating: 1500 }, black: { rating: 1500 } },
+          gameId: "555",
+          pgn,
+          flatMoves: [{ color: "w", san: "e4" }, { color: "b", san: "e5" }],
+          precomputedGame: { initialFen: "", plies: [] },
+          userColor: "b",
+        },
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(status.textContent).toBe("Not analyzed");
+
+      analysis.unmount();
+    } finally {
+      global.window = origWin;
+      global.document = origDoc;
     }
   });
 });

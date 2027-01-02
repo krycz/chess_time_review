@@ -281,3 +281,18 @@
 }
 .analysis-stat-chip:hover { filter: brightness(0.95); }
 
+.analysis-svg:focus-visible { outline: 2px solid #0f766e; outline-offset: 2px; }
+
+.analysis-inline-action {
+  padding: 1px 6px;
+  font-size: 0.72rem;
+  font-weight: 500;
+  border: 1px solid #c4b5fd;
+  border-radius: 4px;
+  background: #f5f3ff;
+  color: #6d28d9;
+  cursor: pointer;
+}
+.analysis-inline-action:hover { background: #ede9fe; }
+
+
