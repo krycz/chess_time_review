@@ -1042,4 +1042,194 @@ describe("experimental/game_analysis.js pure evaluation and Maia blunder-risk ma
       global.document = origDoc;
     }
   });
+
+  test("Off-by-one fix: Clock bars, direct clicks, playhead, and readout align in both pre-move and post-move modes", async () => {
+    const makeEl = (tag) => {
+      let _inner = "";
+      const node = {
+        tagName: tag.toUpperCase(),
+        children: [],
+        style: { display: "" },
+        attributes: {},
+        className: "",
+        textContent: "",
+        parentNode: null,
+        isConnected: true,
+        clientWidth: 400,
+        _listeners: {},
+        get innerHTML() { return _inner; },
+        set innerHTML(v) {
+          _inner = v;
+          if (v === "") {
+            this.children = [];
+            this.textContent = "";
+          }
+        },
+        classList: {
+          classes: new Set(),
+          add(...cs) { cs.forEach((c) => this.classes.add(c)); },
+          remove(...cs) { cs.forEach((c) => this.classes.delete(c)); },
+          contains(c) { return this.classes.has(c); },
+          toggle(c, force) {
+            const next = force === undefined ? !this.classes.has(c) : Boolean(force);
+            if (next) this.classes.add(c);
+            else this.classes.delete(c);
+          },
+        },
+        setAttribute(k, v) {
+          this.attributes[k] = String(v);
+          if (k === "class") this.className = String(v);
+        },
+        getAttribute(k) { return this.attributes[k] ?? null; },
+        addEventListener(name, fn) {
+          this._listeners[name] = this._listeners[name] || [];
+          this._listeners[name].push(fn);
+        },
+        removeEventListener(name, fn) {
+          if (!this._listeners[name]) return;
+          this._listeners[name] = this._listeners[name].filter((f) => f !== fn);
+        },
+        dispatch(name, ev) {
+          (this._listeners[name] || []).forEach((fn) => fn(ev));
+        },
+        appendChild(child) { child.parentNode = this; this.children.push(child); },
+        append(...nodes) {
+          nodes.forEach((n) => {
+            if (typeof n === "object" && n) this.appendChild(n);
+            else if (n != null) this.textContent += String(n);
+          });
+        },
+        removeChild(child) { this.children = this.children.filter((c) => c !== child); child.parentNode = null; },
+        querySelectorAll() { return []; },
+        querySelector() { return null; },
+      };
+      return node;
+    };
+    const findAll = (root, pred, out = []) => {
+      for (const ch of root.children || []) {
+        if (pred(ch)) out.push(ch);
+        findAll(ch, pred, out);
+      }
+      return out;
+    };
+    const collectText = (node) =>
+      (node.textContent || "") + (node.children || []).map(collectText).join(" ");
+
+    const card = makeEl("div");
+    const winListeners = {};
+    const origWin = global.window;
+    const origDoc = global.document;
+    global.window = {
+      addEventListener(n, fn) { winListeners[n] = fn; },
+      removeEventListener(n, fn) { if (winListeners[n] === fn) delete winListeners[n]; },
+      __chessTimeLastEvents: {},
+    };
+    global.document = {
+      getElementById: (id) => (id === "clockCurveCard" ? card : null),
+      createElement: (tag) => makeEl(tag),
+      createElementNS: (_ns, tag) => makeEl(tag),
+      addEventListener() {},
+      removeEventListener() {},
+    };
+
+    const pgn = "1. e4 e5 2. Nf3 Nc6 3. Bc4 Nf6";
+    const pgnSha256 = await analysis.computePgnSha256(pgn);
+    const cacheStore = analysis.createAnalysisCacheStore({ indexedDB: null });
+    await cacheStore.put({
+      gameKey: "chesscom:777:w",
+      pgnSha256,
+      schemaVersion: 1,
+      engineMeta: { depth: 15 },
+      summary: { whiteAccuracy: 70, blackAccuracy: 95, whiteBlunders: 1, blackBlunders: 0, whiteMistakes: 0, blackMistakes: 0 },
+      plies: [
+        { cp: 20, cp2: 0, mate: null, best: "e2e4", mBest: "e2e4", d: 15 },
+        { cp: 20, cp2: 0, mate: null, best: "e7e5", mBest: "e7e5", d: 15, cls: "best" },
+        { cp: 25, cp2: 0, mate: null, best: "d2d4", mBest: "d2d4", d: 15, cls: "good" },
+        { cp: -300, cp2: 0, mate: null, best: "b8c6", mBest: "b8c6", d: 15, cls: "blunder", sym: "??", loss: 35, pPlayed: 0.1 },
+        { cp: -290, cp2: 0, mate: null, best: "f1c4", mBest: "f1c4", d: 15, cls: "best" },
+        { cp: -280, cp2: 0, mate: null, best: "g8f6", mBest: "g8f6", d: 15, cls: "best" },
+        { cp: -280, cp2: 0, mate: null, best: "d2d3", mBest: "d2d3", d: 15, cls: "best" },
+      ],
+    });
+
+    const plot = { left: 40, right: 640, top: 8, bottom: 60 }; // width = 600 across 6 plies => 100px/ply
+    const xOf = (idx) => plot.left + (idx / 6) * (plot.right - plot.left);
+    const selectedMoves = [];
+    const selectedStates = [];
+
+    try {
+      analysis.mount({
+        cacheStore,
+        events: {
+          "chesstime:init": {
+            selectMoveIndex: (m) => selectedMoves.push(m),
+            selectStateIndex: (s) => selectedStates.push(s),
+          },
+          "chesstime:timelinerender": { card, plot, svgWidth: 660, totalPlies: 6, hasClockCurve: true },
+          "chesstime:movechange": { selectedMoveIndex: 0, stateIndex: 0, showAfter: false, displayOrientation: "w" },
+          "chesstime:gamechange": {
+            game: { time_class: "blitz", white: { rating: 1500 }, black: { rating: 1500 } },
+            gameId: "777",
+            pgn,
+            flatMoves: [
+              { color: "w", san: "e4", moveNumber: 1, duration: 10, clkAfter: 170 },
+              { color: "b", san: "e5", moveNumber: 1, duration: 5, clkAfter: 175 },
+              { color: "w", san: "Nf3", moveNumber: 2, duration: 45, clkAfter: 125 },
+              { color: "b", san: "Nc6", moveNumber: 2, duration: 5, clkAfter: 170 },
+              { color: "w", san: "Bc4", moveNumber: 3, duration: 10, clkAfter: 115 },
+              { color: "b", san: "Nf6", moveNumber: 3, duration: 5, clkAfter: 165 },
+            ],
+            precomputedGame: { initialFen: "", plies: [] },
+            userColor: "w",
+          },
+        },
+      });
+      await new Promise((r) => setTimeout(r, 20));
+
+      // Switch to Clock lens.
+      const tabs = findAll(card, (n) => n.getAttribute("role") === "tab");
+      tabs[1].dispatch("click", {});
+
+      // In default pre-move mode (showAfter = false), White's 2. Nf3 bar (moveIdx 2) sits at xOf(2) = 240.
+      const getNf3Bar = () => findAll(card, (n) => n.tagName === "RECT" && n.className === "analysis-bar-blunder")[0];
+      const barPre = getNf3Bar();
+      expect(barPre).toBeDefined();
+      const preCenter = Number(barPre.getAttribute("x")) + Number(barPre.getAttribute("width")) / 2;
+      expect(preCenter).toBeCloseTo(xOf(2), 1);
+
+      // Clicking the bar selects moveIdx 2 (White's 2. Nf3), stopping fallback to selectStateIndex.
+      let stopped = false;
+      barPre.dispatch("click", { stopPropagation() { stopped = true; } });
+      expect(stopped).toBe(true);
+      expect(selectedMoves).toEqual([2]);
+      expect(selectedStates).toEqual([]);
+
+      // Moving to selectedMoveIndex=2, stateIndex=2 (showAfter=false) aligns playhead at xOf(2) and shows 2. Nf3's stats.
+      winListeners["chesstime:movechange"]({
+        detail: { selectedMoveIndex: 2, stateIndex: 2, showAfter: false, displayOrientation: "w" },
+      });
+      const playheadPre = findAll(card, (n) => n.className === "analysis-playhead")[0];
+      expect(Number(playheadPre.getAttribute("x1"))).toBeCloseTo(xOf(2), 1);
+      const readoutPre = collectText(findAll(card, (n) => n.className === "analysis-readout")[0]);
+      expect(readoutPre).toContain("Think 45s");
+      expect(readoutPre).toContain("Blind spot");
+
+      // Toggling showAfter=true redraws 2. Nf3's bar at xOf(3) = 340, playhead aligns at xOf(3), click still selects moveIdx 2.
+      winListeners["chesstime:movechange"]({
+        detail: { selectedMoveIndex: 2, stateIndex: 3, showAfter: true, displayOrientation: "w" },
+      });
+      const barPost = getNf3Bar();
+      const postCenter = Number(barPost.getAttribute("x")) + Number(barPost.getAttribute("width")) / 2;
+      expect(postCenter).toBeCloseTo(xOf(3), 1);
+      const playheadPost = findAll(card, (n) => n.className === "analysis-playhead")[0];
+      expect(Number(playheadPost.getAttribute("x1"))).toBeCloseTo(xOf(3), 1);
+      barPost.dispatch("click", { stopPropagation() {} });
+      expect(selectedMoves).toEqual([2, 2]);
+
+      analysis.unmount();
+    } finally {
+      global.window = origWin;
+      global.document = origDoc;
+    }
+  });
 });

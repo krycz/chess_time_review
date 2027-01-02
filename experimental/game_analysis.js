@@ -1119,11 +1119,33 @@
     }
   }
 
+  const movePlotIndex = (moveIdx) => (moveState && moveState.showAfter ? moveIdx + 1 : moveIdx);
+
+  function selectMoveByIndex(moveIdx) {
+    if (typeof navCallbacks.selectMoveIndex === "function") {
+      navCallbacks.selectMoveIndex(moveIdx);
+    } else {
+      navCallbacks.selectStateIndex(movePlotIndex(moveIdx));
+    }
+  }
+
+  function attachMoveClick(node, moveIdx) {
+    if (node && typeof node.addEventListener === "function") {
+      node.addEventListener("click", (e) => {
+        if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+        selectMoveByIndex(moveIdx);
+      });
+    }
+    return node;
+  }
+
   function drawCreativeDiamond(svg, cx, cy, titleText) {
     const r = 3.5;
     const d = `M${cx.toFixed(2)} ${(cy - r).toFixed(2)} L${(cx + r).toFixed(2)} ${cy.toFixed(2)} L${cx.toFixed(2)} ${(cy + r).toFixed(2)} L${(cx - r).toFixed(2)} ${cy.toFixed(2)} Z`;
-    svg.appendChild(svgNode("path", { class: "analysis-marker-creative", d },
-      svgNode("title", null, titleText)));
+    const path = svgNode("path", { class: "analysis-marker-creative", d },
+      svgNode("title", null, titleText));
+    svg.appendChild(path);
+    return path;
   }
 
   function drawEmptyHint(svg, plot, text) {
@@ -1170,10 +1192,12 @@
         : (Number.isFinite(p.maiaWin) ? p.maiaWin * 100 : 50);
       const cy = yOf(yPct);
       if (p.cls === "blunder" || p.cls === "mistake") {
-        svg.appendChild(svgNode("circle", {
+        const marker = svgNode("circle", {
           class: `analysis-marker-${p.cls}`, cx: cx.toFixed(2), cy: cy.toFixed(2),
           r: p.cls === "blunder" ? "3.5" : "2.8",
-        }, svgNode("title", null, `Ply ${idx}: ${p.sym || ""} (-${p.loss || 0}%)`)));
+        }, svgNode("title", null, `Ply ${idx}: ${p.sym || ""} (-${p.loss || 0}%)`));
+        svg.appendChild(marker);
+        if (idx > 0) attachMoveClick(marker, idx - 1);
       }
       if (Number.isFinite(p.oppRisk) && p.oppRisk >= 0.3) {
         const covNote = Number.isFinite(p.oppRiskCov) ? ` (top 5 replies, ${Math.round(p.oppRiskCov * 100)}% prob)` : "";
@@ -1184,21 +1208,26 @@
       }
       const mi = idx > 0 && cachedInsights ? cachedInsights.perMove[idx - 1] : null;
       if (mi && mi.creativeTag) {
-        drawCreativeDiamond(svg, cx, cy, `Ply ${idx}: ✦ Creative find (${Math.round((p.pPlayed || 0) * 100)}% human)`);
+        const diamond = drawCreativeDiamond(svg, cx, cy, `Ply ${idx}: ✦ Creative find (${Math.round((p.pPlayed || 0) * 100)}% human)`);
+        attachMoveClick(diamond, idx - 1);
       }
     });
   }
 
-  function drawSvgBar(svg, xCenter, barW, plotBottom, yTop, className, titleText) {
-    const height = Math.max(2, plotBottom - yTop);
-    svg.appendChild(svgNode("rect", {
+  function drawSvgBar(svg, xCenter, barW, plot, yTop, className, titleText) {
+    const height = Math.max(2, plot.bottom - yTop);
+    const rawX = xCenter - barW / 2;
+    const clampedX = Math.max(plot.left, Math.min(plot.right - barW, rawX));
+    const rect = svgNode("rect", {
       class: className,
-      x: (xCenter - barW / 2).toFixed(2),
-      y: (plotBottom - height).toFixed(2),
+      x: clampedX.toFixed(2),
+      y: (plot.bottom - height).toFixed(2),
       width: barW.toFixed(2),
       height: height.toFixed(2),
       rx: "1",
-    }, svgNode("title", null, titleText)));
+    }, svgNode("title", null, titleText));
+    svg.appendChild(rect);
+    return rect;
   }
 
   function drawClockLens(svg, xOf, plot, userColor, totalPlies) {
@@ -1224,7 +1253,9 @@
     const yOfDur = (sec) => plot.bottom - Math.min(1, Math.max(0, sec / maxDur)) * plotH;
     const yOfCrit = (crit) => plot.bottom - Math.min(1, Math.max(0, crit / 50)) * plotH;
 
-    const critPoints = userTimed.filter((m) => Number.isFinite(m.criticality)).map((m) => ({ idx: m.stateIdx, y: m.criticality }));
+    const critPoints = userTimed
+      .filter((m) => Number.isFinite(m.criticality))
+      .map((m) => ({ idx: movePlotIndex(m.moveIdx), y: m.criticality }));
     if (critPoints.length >= 2) {
       svg.appendChild(svgNode("path", {
         class: "analysis-crit-line",
@@ -1251,7 +1282,8 @@
       if (m.taxonomy) parts.push(m.taxonomy.label);
       if (m.clockTag) parts.push(m.clockTag.label);
 
-      drawSvgBar(svg, xOf(m.stateIdx), barW, plot.bottom, yOfDur(m.duration), cls, parts.join(" · "));
+      const bar = drawSvgBar(svg, xOf(movePlotIndex(m.moveIdx)), barW, plot, yOfDur(m.duration), cls, parts.join(" · "));
+      attachMoveClick(bar, m.moveIdx);
     }
   }
 
@@ -1266,7 +1298,10 @@
     const riskPlies = [];
     plies.forEach((p, idx) => {
       if (!p) return;
-      if (Number.isFinite(p.pPlayed)) pPoints.push({ idx, y: p.pPlayed * 100 });
+      if (Number.isFinite(p.pPlayed)) {
+        const moveIdx = idx - 1;
+        pPoints.push({ idx: idx > 0 ? movePlotIndex(moveIdx) : idx, moveIdx, y: p.pPlayed * 100 });
+      }
       if (Number.isFinite(p.oppRisk)) riskPlies.push({ idx, oppRisk: p.oppRisk, oppRiskCov: p.oppRiskCov });
     });
 
@@ -1283,7 +1318,7 @@
         svg,
         xOf(rp.idx),
         barW,
-        plot.bottom,
+        plot,
         yOf(rp.oppRisk * 100),
         "analysis-risk-bar",
         `Ply ${rp.idx}: Opp blunder risk ≥${Math.round(rp.oppRisk * 100)}%${covNote}`
@@ -1298,18 +1333,21 @@
     }
 
     pPoints.forEach((pt) => {
-      const mi = pt.idx > 0 && cachedInsights ? cachedInsights.perMove[pt.idx - 1] : null;
+      const mi = pt.moveIdx >= 0 && cachedInsights ? cachedInsights.perMove[pt.moveIdx] : null;
       const cx = xOf(pt.idx);
       const cy = yOf(pt.y);
       if (mi && mi.creativeTag) {
-        drawCreativeDiamond(svg, cx, cy, `Ply ${pt.idx}: ✦ Creative find (${Math.round(pt.y)}% human)`);
+        const diamond = drawCreativeDiamond(svg, cx, cy, `Ply ${pt.moveIdx + 1}: ✦ Creative find (${Math.round(pt.y)}% human)`);
+        if (pt.moveIdx >= 0) attachMoveClick(diamond, pt.moveIdx);
       } else if (pt.y < 10) {
-        svg.appendChild(svgNode("circle", {
+        const dot = svgNode("circle", {
           class: "analysis-marker-rare",
           cx: cx.toFixed(2),
           cy: cy.toFixed(2),
           r: "2.4",
-        }, svgNode("title", null, `Ply ${pt.idx}: P(played) ${Math.round(pt.y)}%`)));
+        }, svgNode("title", null, `Ply ${pt.moveIdx + 1}: P(played) ${Math.round(pt.y)}%`));
+        svg.appendChild(dot);
+        if (pt.moveIdx >= 0) attachMoveClick(dot, pt.moveIdx);
       }
     });
   }
@@ -1367,28 +1405,35 @@
     if (svgEl) svgEl.setAttribute("aria-valuenow", String(sIdx));
 
     readoutEl.innerHTML = "";
-    const p = currentAnalysis && currentAnalysis.plies[sIdx];
-    if (!p) {
+    const posPly = currentAnalysis && currentAnalysis.plies[sIdx];
+    if (!posPly) {
       readoutEl.textContent = currentAnalysis
         ? "Analyzing position..."
         : "Click Analyze for Stockfish 19 + Maia-3 human blunder risk (cached locally in your browser).";
       return;
     }
 
-    const mi = sIdx > 0 && cachedInsights ? cachedInsights.perMove[sIdx - 1] : null;
+    const selMoveIdx = Number.isInteger(moveState.selectedMoveIndex)
+      ? moveState.selectedMoveIndex
+      : (moveState.showAfter ? sIdx - 1 : sIdx);
+    const moveCount = cachedInsights ? cachedInsights.perMove.length : 0;
+    const hasSelMove = selMoveIdx >= 0 && selMoveIdx < moveCount;
+    const mi = hasSelMove ? cachedInsights.perMove[selMoveIdx] : null;
+    const movePly = hasSelMove ? currentAnalysis.plies[selMoveIdx + 1] : null;
+
     const primary = h("div", { class: "analysis-readout-primary" },
-      h("span", null, `SF ${formatEvalScore(p)}${p.d ? ` (d${p.d})` : ""}`),
-      p.best ? h("span", null, `Best: ${p.best}`) : null,
-      p.cls ? h("span", { class: `analysis-readout-pill analysis-cls-${p.cls}` },
-        `${p.sym || ""} ${p.cls}${p.loss >= 1.5 ? ` (-${p.loss}%)` : ""}`.trim()) : null
+      h("span", null, `SF ${formatEvalScore(posPly)}${posPly.d ? ` (d${posPly.d})` : ""}`),
+      posPly.best ? h("span", null, `Best: ${posPly.best}`) : null,
+      movePly && movePly.cls ? h("span", { class: `analysis-readout-pill analysis-cls-${movePly.cls}` },
+        `${movePly.sym || ""} ${movePly.cls}${movePly.loss >= 1.5 ? ` (-${movePly.loss}%)` : ""}`.trim()) : null
     );
 
     if (mi) {
       for (const tag of [mi.taxonomy, mi.clockTag, mi.creativeTag, mi.trapTag]) {
         if (tag) {
           const props = { class: `analysis-readout-pill analysis-insight-${tag.tone}` };
-          if (tag.key === "trap" && Number.isFinite(p.oppRiskCov)) {
-            props.title = `Lower bound across top 5 likely human replies (${Math.round(p.oppRiskCov * 100)}% of move probability)`;
+          if (tag.key === "trap" && movePly && Number.isFinite(movePly.oppRiskCov)) {
+            props.title = `Lower bound across top 5 likely human replies (${Math.round(movePly.oppRiskCov * 100)}% of move probability)`;
           }
           primary.appendChild(h("span", props, `${tag.icon} ${tag.label}`));
         }
@@ -1403,23 +1448,23 @@
       detail = parts.join(" · ");
     } else if (activeLens === "human") {
       const parts = [];
-      if (Number.isFinite(p.pPlayed)) parts.push(`P(played) ${Math.round(p.pPlayed * 100)}%`);
-      if (p.mBest) parts.push(`Human #1: ${p.mBest}`);
+      if (movePly && Number.isFinite(movePly.pPlayed)) parts.push(`P(played) ${Math.round(movePly.pPlayed * 100)}%`);
+      if (posPly.mBest) parts.push(`Human #1: ${posPly.mBest}`);
       detail = parts.join(" · ");
-    } else if (Number.isFinite(p.maiaWin)) {
-      detail = `Maia ${Math.round(p.maiaWin * 100)}%`;
+    } else if (Number.isFinite(posPly.maiaWin)) {
+      detail = `Maia ${Math.round(posPly.maiaWin * 100)}%`;
     }
     if (detail) primary.appendChild(h("span", { class: "analysis-readout-detail" }, detail));
 
     readoutEl.appendChild(primary);
 
-    if (Array.isArray(p.replies) && p.replies.length > 0) {
-      const covNote = Number.isFinite(p.oppRiskCov)
-        ? ` (top 5, ${Math.round(p.oppRiskCov * 100)}% prob)`
+    if (Array.isArray(posPly.replies) && posPly.replies.length > 0) {
+      const covNote = Number.isFinite(posPly.oppRiskCov)
+        ? ` (top 5, ${Math.round(posPly.oppRiskCov * 100)}% prob)`
         : "";
       readoutEl.appendChild(h("div", { class: "analysis-replies" },
         h("span", null, `Likely human replies${covNote}:`),
-        p.replies.slice(0, 4).map((r) =>
+        posPly.replies.slice(0, 4).map((r) =>
           h("span", r.isBlunder ? { class: "analysis-reply-blunder" } : null,
             `${r.uci} ${Math.round(r.p * 100)}%${r.isBlunder ? " (blunder)" : ""}`)
         )
@@ -1431,7 +1476,7 @@
       !maiaInstance &&
       currentAnalysis &&
       currentAnalysis.cached &&
-      !Number.isFinite(p.oppRisk) &&
+      !Number.isFinite(posPly.oppRisk) &&
       isOpponentToMoveAtPly(sIdx)
     ) {
       readoutEl.appendChild(h("div", { class: "analysis-replies" },
@@ -1976,8 +2021,13 @@
   }
 
   function onMoveChangeEvent(ev) {
+    const prevShowAfter = Boolean(moveState && moveState.showAfter);
     if (ev && ev.detail) moveState = ev.detail;
-    updatePlayheadAndReadout();
+    if (Boolean(moveState && moveState.showAfter) !== prevShowAfter) {
+      drawEvalChart();
+    } else {
+      updatePlayheadAndReadout();
+    }
   }
 
   function onStatsRenderEvent() {
