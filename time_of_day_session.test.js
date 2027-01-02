@@ -476,7 +476,7 @@ describe("time of day loading sessions", () => {
       "Loaded 1 games from 1 monthly archive (ongoing daily games unavailable; profile activities skipped: rate limited)."
     );
 
-    // When includeOtherActivities is false, profile/stats/clubs are not fetched
+    // When both puzzle and other activity filters are false, profile/stats/clubs are not fetched
     const requestedUrls = [];
     context.fetch.mockImplementation(async (url) => {
       requestedUrls.push(url);
@@ -486,12 +486,51 @@ describe("time of day loading sessions", () => {
       if (url.endsWith("/games")) return response({ games: [] });
       return response({});
     });
-    vm.runInContext("includeOtherActivities = false;", context);
+    vm.runInContext("activeTypeFilters.puzzle = false; activeTypeFilters.other = false;", context);
     await context.loadArchivesForUser("alice");
     expect(requestedUrls.some((u) => u.endsWith("/pub/player/alice"))).toBe(false);
     expect(requestedUrls.some((u) => u.endsWith("/stats"))).toBe(false);
     expect(requestedUrls.some((u) => u.endsWith("/clubs"))).toBe(false);
     expect(elements.status.textContent).toBe("Loaded 1 games from 1 monthly archive.");
+  });
+
+  test("lazy-loads activities when Puzzle, Other, or All preset is enabled after initial load", async () => {
+    const { context, elements } = setup();
+    const decTs = Math.floor(Date.UTC(2026, 11, 10, 18, 0, 0) / 1000);
+    context.loadRecentGamesFromArchives.mockResolvedValue({
+      games: [{ id: "g1", end_time: decTs, time_class: "blitz" }],
+      archivesLoaded: 1,
+      failedArchives: [],
+      rateLimited: false,
+    });
+    context.fetch.mockImplementation(async (url) => {
+      if (url.endsWith("/games/archives")) {
+        return response({ archives: ["https://api.chess.com/pub/player/alice/games/2026/12"] });
+      }
+      if (url.endsWith("/games")) return response({ games: [] });
+      if (url.endsWith("/pub/player/alice")) {
+        return response({ last_online: decTs, url: "https://www.chess.com/member/alice" });
+      }
+      if (url.endsWith("/pub/player/alice/stats")) {
+        return response({ tactics: { highest: { rating: 1650, date: decTs } } });
+      }
+      if (url.endsWith("/pub/player/alice/clubs")) {
+        return response({ clubs: [] });
+      }
+      return response({});
+    });
+
+    vm.runInContext("activeTypeFilters.puzzle = false; activeTypeFilters.other = false;", context);
+    await context.loadArchivesForUser("alice");
+    expect(elements.status.textContent).toBe("Loaded 1 games from 1 monthly archive.");
+    expect(context.renderChart).toHaveBeenCalledTimes(1);
+
+    // Enabling Puzzle triggers an immediate re-render of games and lazy-loads activities
+    vm.runInContext("toggleTypeFilter('puzzle');", context);
+    expect(context.renderChart).toHaveBeenCalledTimes(2);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(context.renderChart).toHaveBeenCalledTimes(3);
+    expect(elements.status.textContent).toBe("Loaded 1 games and 1 activity from 1 monthly archive (1 hidden by filters).");
   });
 });
 

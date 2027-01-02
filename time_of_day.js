@@ -5,20 +5,43 @@ const MAX_ARCHIVES_TO_LOAD = 2;
 const DAY_SECONDS = 86400;
 const MOVE_MARK_SECONDS = 300; // visual width of a daily-game move
 const HOLIDAY_REGION_STORAGE_KEY = "chess_time_tod_holiday_region";
-const INCLUDE_BOTS_STORAGE_KEY = "chess_time_tod_include_bots";
-const INCLUDE_ACTIVITIES_STORAGE_KEY = "chess_time_tod_include_activities";
-const SHOW_OUTCOMES_STORAGE_KEY = "chess_time_tod_show_outcomes";
+const TYPE_FILTERS_STORAGE_KEY = "chess_time_tod_type_filters";
+const INCLUDE_BOTS_STORAGE_KEY = "chess_time_tod_include_bots"; // legacy read-only migration
+const INCLUDE_ACTIVITIES_STORAGE_KEY = "chess_time_tod_include_activities"; // legacy read-only migration
+const SHOW_OUTCOMES_STORAGE_KEY = "chess_time_tod_show_outcomes"; // legacy read-only migration
 const COLOR_MODE_STORAGE_KEY = "chess_time_tod_color_mode";
+const TYPE_FILTER_KEYS = ["bullet", "blitz", "rapid", "daily", "bot", "puzzle", "other"];
+const TYPE_FILTER_BUTTONS = [
+  ["filterTypeBulletBtn", "bullet", "Bullet"],
+  ["filterTypeBlitzBtn", "blitz", "Blitz"],
+  ["filterTypeRapidBtn", "rapid", "Rapid"],
+  ["filterTypeDailyBtn", "daily", "Daily"],
+  ["filterTypeBotBtn", "bot", "Bot / Coach"],
+  ["filterTypePuzzleBtn", "puzzle", "Puzzle"],
+  ["filterTypeOtherBtn", "other", "Other"],
+];
+const TYPE_FILTER_PRESETS = {
+  all: { bullet: true, blitz: true, rapid: true, daily: true, bot: true, puzzle: true, other: true },
+  live: { bullet: true, blitz: true, rapid: true, daily: false, bot: false, puzzle: false, other: false },
+  daily: { bullet: false, blitz: false, rapid: false, daily: true, bot: false, puzzle: false, other: false },
+  none: { bullet: false, blitz: false, rapid: false, daily: false, bot: false, puzzle: false, other: false },
+};
+const TYPE_FILTER_PRESET_BUTTONS = [
+  ["filterPresetAllBtn", "all", "all game types"],
+  ["filterPresetLiveBtn", "live", "live games only"],
+  ["filterPresetDailyBtn", "daily", "daily games only"],
+  ["filterPresetNoneBtn", "none", "no game types"],
+];
 const VALID_COLOR_MODES = new Set(["type", "outcome", "both"]);
 const COLOR_MODE_BUTTONS = [
   ["colorModeTypeBtn", "type"],
-  ["colorModeOutcomeBtn", "outcome"],
   ["colorModeBothBtn", "both"],
+  ["colorModeOutcomeBtn", "outcome"],
 ];
 const COLOR_MODE_LABELS = {
-  type: "Game type",
-  outcome: "Outcome",
-  both: "Both (game type with outcome top cap)",
+  type: "Off (game type colors only)",
+  both: "Top cap (game type with outcome top cap)",
+  outcome: "Full color (colored by outcome)",
 };
 const HOLIDAY_CACHE_PREFIX = "chess_time_holidays:v1:";
 const HOLIDAY_FETCH_TIMEOUT_MS = 10000;
@@ -73,9 +96,7 @@ let sessionOngoingError = null;
 let sessionActivitiesError = null;
 let sessionActivitiesFetched = false;
 
-let includeBotGames = true;
-let includeOtherActivities = true;
-let showOutcomeIndicator = true;
+let activeTypeFilters = { ...TYPE_FILTER_PRESETS.all };
 let selectedColorMode = "both";
 let selectedHolidayRegion = "";
 let holidayGeneration = 0;
@@ -458,17 +479,66 @@ function getArchiveMonthStartTs(archiveUrl) {
   return Math.floor(Date.UTC(year, month - 1, 1) / 1000) - DAY_SECONDS;
 }
 
+function resolveTypeFilters(opts) {
+  const options = opts || {};
+  const source = options.typeFilters && typeof options.typeFilters === "object"
+    ? options.typeFilters
+    : activeTypeFilters;
+  const resolved = {};
+  for (const key of TYPE_FILTER_KEYS) {
+    resolved[key] = source[key] !== undefined ? Boolean(source[key]) : Boolean(activeTypeFilters[key]);
+  }
+  if (options.includeBots !== undefined) {
+    resolved.bot = Boolean(options.includeBots);
+  }
+  if (options.includeActivities !== undefined) {
+    const enabled = Boolean(options.includeActivities);
+    resolved.puzzle = enabled;
+    resolved.other = enabled;
+  }
+  return resolved;
+}
+
+function getTypeFiltersKey(filters) {
+  const f = filters || activeTypeFilters;
+  return TYPE_FILTER_KEYS.map((k) => (f[k] ? "1" : "0")).join("");
+}
+
+function isGameVisible(game, filters) {
+  if (!game || typeof game !== "object") return false;
+  const f = filters || activeTypeFilters;
+  if (isBotGame(game)) return Boolean(f.bot);
+  const tc = String(game.time_class || "").toLowerCase();
+  if (tc === "daily") return Boolean(f.daily);
+  if (tc === "bullet") return Boolean(f.bullet);
+  if (tc === "blitz") return Boolean(f.blitz);
+  if (tc === "rapid") return Boolean(f.rapid);
+  return Boolean(f.bullet || f.blitz || f.rapid);
+}
+
+function isActivityVisible(activity, filters) {
+  if (!activity || typeof activity !== "object") return false;
+  const f = filters || activeTypeFilters;
+  return activity.category === "puzzle" ? Boolean(f.puzzle) : Boolean(f.other);
+}
+
+function areAnyActivitiesEnabled(filters) {
+  const f = filters || activeTypeFilters;
+  return Boolean(f.puzzle || f.other);
+}
+
 // Compute the earliest timestamp that should be shown for non-game activities.
 // Returns null when all archives are loaded (or no archives exist) so all activities show.
-function getLoadedWindowStartTs(archives, archivesLoaded, games) {
+function getLoadedWindowStartTs(archives, archivesLoaded, games, filters) {
   if (!Array.isArray(archives) || archivesLoaded <= 0 || archivesLoaded >= archives.length) {
     return null;
   }
+  const f = filters || activeTypeFilters;
   let earliest = getArchiveMonthStartTs(archives[archives.length - archivesLoaded]);
   if (Array.isArray(games)) {
     for (const g of games) {
       if (!g || typeof g !== "object") continue;
-      if (!includeBotGames && isBotGame(g)) continue;
+      if (!isGameVisible(g, f)) continue;
       for (const ts of [getGameStartTime(g), getGameEndTime(g), g.last_activity]) {
         if (Number.isFinite(ts) && ts > 0 && (earliest == null || ts < earliest)) {
           earliest = ts;
@@ -479,12 +549,12 @@ function getLoadedWindowStartTs(archives, archivesLoaded, games) {
   return earliest;
 }
 
-function filterActivitiesForWindow(activities, windowStartTs) {
-  if (!includeOtherActivities || !Array.isArray(activities)) return [];
+function filterActivitiesForWindow(activities, windowStartTs, filters) {
+  const f = filters || activeTypeFilters;
+  if (!areAnyActivitiesEnabled(f) || !Array.isArray(activities)) return [];
   return activities.filter(
     (a) =>
-      a &&
-      typeof a === "object" &&
+      isActivityVisible(a, f) &&
       Number.isFinite(a.timestamp) &&
       a.timestamp > 0 &&
       (windowStartTs == null || a.timestamp >= windowStartTs)
@@ -502,8 +572,7 @@ function formatBotGameLabel(game) {
 // from/to are local wall-clock seconds. Multi-day intervals crossing midnight or an offset change are split.
 function buildDayIntervals(games, username, activities, opts) {
   const options = opts || {};
-  const showBots = options.includeBots !== undefined ? Boolean(options.includeBots) : includeBotGames;
-  const showActivities = options.includeActivities !== undefined ? Boolean(options.includeActivities) : includeOtherActivities;
+  const filters = resolveTypeFilters(options);
   const windowStartTs = options.windowStartTs !== undefined ? options.windowStartTs : null;
 
   const days = new Map();
@@ -576,8 +645,8 @@ function buildDayIntervals(games, username, activities, opts) {
 
   for (const g of games || []) {
     if (!g || typeof g !== "object") continue;
+    if (!isGameVisible(g, filters)) continue;
     const bot = isBotGame(g);
-    if (bot && !showBots) continue;
     const ongoing = isOngoingGame(g);
     const end = ongoing
       ? (Number.isFinite(g.last_activity) ? g.last_activity : null)
@@ -617,9 +686,9 @@ function buildDayIntervals(games, username, activities, opts) {
     }
   }
 
-  if (showActivities && Array.isArray(activities)) {
+  if (areAnyActivitiesEnabled(filters) && Array.isArray(activities)) {
     for (const act of activities) {
-      if (!act || typeof act !== "object") continue;
+      if (!isActivityVisible(act, filters)) continue;
       if (!Number.isFinite(act.timestamp) || act.timestamp <= 0) continue;
       if (windowStartTs != null && act.timestamp < windowStartTs) continue;
       addPoint(act.timestamp, "activity", act.label || "Activity", null, act, null);
@@ -712,7 +781,7 @@ function getMarkerClassName(iv) {
 }
 
 function getEffectiveColorMode() {
-  return showOutcomeIndicator ? selectedColorMode : "type";
+  return selectedColorMode;
 }
 
 function getMarkerOutcome(iv, username, ongoing) {
@@ -722,11 +791,30 @@ function getMarkerOutcome(iv, username, ongoing) {
   return getOutcomeClass(iv.game, username) || "unknown";
 }
 
+function matchesPreset(presetKey) {
+  const preset = TYPE_FILTER_PRESETS[presetKey];
+  if (!preset) return false;
+  return TYPE_FILTER_KEYS.every((k) => Boolean(activeTypeFilters[k]) === Boolean(preset[k]));
+}
+
+function syncFilterUI() {
+  for (const [id, key] of TYPE_FILTER_BUTTONS) {
+    const btn = el(id);
+    if (!btn || typeof btn.setAttribute !== "function") continue;
+    btn.setAttribute("aria-pressed", activeTypeFilters[key] ? "true" : "false");
+  }
+  for (const [id, presetKey] of TYPE_FILTER_PRESET_BUTTONS) {
+    const btn = el(id);
+    if (!btn || !btn.classList || typeof btn.classList.toggle !== "function") continue;
+    btn.classList.toggle("is-active", matchesPreset(presetKey));
+  }
+}
+
 function syncColorModeUI() {
   const mode = getEffectiveColorMode();
-  const modeBar = el("todModeBar");
-  if (modeBar && modeBar.style) {
-    modeBar.style.display = showOutcomeIndicator ? "" : "none";
+  const controls = el("todControls");
+  if (controls && controls.classList && typeof controls.classList.toggle === "function") {
+    controls.classList.toggle("tod-mode-outcome", mode === "outcome");
   }
 
   for (const [id, btnMode] of COLOR_MODE_BUTTONS) {
@@ -746,21 +834,37 @@ function syncColorModeUI() {
     chart.classList.toggle("tod-mode-both", mode === "both");
   }
 
-  const typesLegend = el("legendGameTypes");
-  if (typesLegend && typesLegend.style) {
-    typesLegend.style.display = mode === "outcome" ? "none" : "";
+  const showOngoingDaily = mode !== "outcome" && Boolean(activeTypeFilters.daily);
+  const showOutcomesSolid = mode === "outcome";
+  const showOutcomeCaps = mode === "both";
+
+  const ongoingDailyLegend = el("legendOngoingDaily");
+  if (ongoingDailyLegend && ongoingDailyLegend.style) {
+    ongoingDailyLegend.style.display = showOngoingDaily ? "" : "none";
+  }
+  const ongoingDailySep = el("legendOngoingDailySep");
+  if (ongoingDailySep && ongoingDailySep.style) {
+    ongoingDailySep.style.display = showOngoingDaily && showOutcomeCaps ? "" : "none";
   }
   const solidLegend = el("legendOutcomesSolid");
   if (solidLegend && solidLegend.style) {
-    solidLegend.style.display = mode === "outcome" ? "" : "none";
+    solidLegend.style.display = showOutcomesSolid ? "" : "none";
+  }
+  const solidPuzzle = el("legendOutcomesPuzzle");
+  if (solidPuzzle && solidPuzzle.style) {
+    solidPuzzle.style.display = activeTypeFilters.puzzle ? "" : "none";
+  }
+  const solidOther = el("legendOutcomesOther");
+  if (solidOther && solidOther.style) {
+    solidOther.style.display = activeTypeFilters.other ? "" : "none";
   }
   const capsLegend = el("legendOutcomeCaps");
   if (capsLegend && capsLegend.style) {
-    capsLegend.style.display = mode === "both" ? "" : "none";
+    capsLegend.style.display = showOutcomeCaps ? "" : "none";
   }
-  const capSep = el("legendOutcomeCapSep");
-  if (capSep && capSep.style) {
-    capSep.style.display = mode === "both" ? "" : "none";
+  const dayTypesSep = el("legendDayTypesSep");
+  if (dayTypesSep && dayTypesSep.style) {
+    dayTypesSep.style.display = showOngoingDaily || showOutcomesSolid || showOutcomeCaps ? "" : "none";
   }
 }
 
@@ -783,40 +887,38 @@ function saveStringPreference(key, val) {
   }
 }
 
+function removeStorageItem(key) {
+  const storage = getSafeLocalStorage();
+  if (!storage) return;
+  try {
+    storage.removeItem(key);
+  } catch (_e) {
+    // Ignore storage removal errors
+  }
+}
+
+function saveTypeFilters() {
+  saveStringPreference(TYPE_FILTERS_STORAGE_KEY, JSON.stringify(activeTypeFilters));
+}
+
+function setFilterAnnouncement(message) {
+  const announce = el("filterAnnounce");
+  if (announce) announce.textContent = message || "";
+}
+
 function setColorModeAnnouncement(message) {
   const announce = el("colorModeAnnounce");
   if (announce) announce.textContent = message || "";
 }
 
-function setOutcomesFilterStatus(message) {
-  const statusNode = el("outcomesFilterStatus");
-  if (statusNode) setStatusMessage(statusNode, message || "", false);
-  setColorModeAnnouncement(isSettingsDialogOpen() ? "" : (message || ""));
-}
-
 function setColorMode(mode) {
-  if (!showOutcomeIndicator || !VALID_COLOR_MODES.has(mode) || selectedColorMode === mode) return;
+  if (!VALID_COLOR_MODES.has(mode) || selectedColorMode === mode) return;
   selectedColorMode = mode;
   saveStringPreference(COLOR_MODE_STORAGE_KEY, mode);
+  // Clear legacy Settings flag once the user chooses a mode on-page so reloads respect their choice.
+  removeStorageItem(SHOW_OUTCOMES_STORAGE_KEY);
   syncColorModeUI();
-  setColorModeAnnouncement(`Color mode set to ${COLOR_MODE_LABELS[mode]}.`);
-}
-
-function setShowOutcomeIndicator(enabled) {
-  showOutcomeIndicator = Boolean(enabled);
-  saveBoolPreference(SHOW_OUTCOMES_STORAGE_KEY, showOutcomeIndicator);
-  if (showOutcomeIndicator && selectedColorMode === "type") {
-    selectedColorMode = "both";
-    saveStringPreference(COLOR_MODE_STORAGE_KEY, selectedColorMode);
-  }
-  const outcomesCb = el("showOutcomesCheckbox");
-  if (outcomesCb) outcomesCb.checked = showOutcomeIndicator;
-  syncColorModeUI();
-  setOutcomesFilterStatus(
-    showOutcomeIndicator
-      ? `Outcome indicators shown (${COLOR_MODE_LABELS[getEffectiveColorMode()]}).`
-      : "Outcome indicators hidden (showing game types only)."
-  );
+  setColorModeAnnouncement(`Game outcome display set to ${COLOR_MODE_LABELS[mode]}.`);
 }
 
 function hideTooltip(tip) {
@@ -845,8 +947,8 @@ function attachTooltipEvents(target, tip, tipText) {
 function getDayIntervals(games, username, activities, opts) {
   const options = opts || {};
   const actList = Array.isArray(activities) ? activities : null;
-  const includeBots = options.includeBots !== undefined ? Boolean(options.includeBots) : includeBotGames;
-  const includeActivities = options.includeActivities !== undefined ? Boolean(options.includeActivities) : includeOtherActivities;
+  const filters = resolveTypeFilters(options);
+  const filterKey = getTypeFiltersKey(filters);
   const windowStartTs = options.windowStartTs !== undefined ? options.windowStartTs : null;
 
   if (
@@ -854,23 +956,20 @@ function getDayIntervals(games, username, activities, opts) {
     dayIntervalsMemo.games === games &&
     dayIntervalsMemo.username === username &&
     dayIntervalsMemo.activities === actList &&
-    dayIntervalsMemo.includeBots === includeBots &&
-    dayIntervalsMemo.includeActivities === includeActivities &&
+    dayIntervalsMemo.filterKey === filterKey &&
     dayIntervalsMemo.windowStartTs === windowStartTs
   ) {
     return dayIntervalsMemo;
   }
   const days = buildDayIntervals(games, username, actList || [], {
-    includeBots,
-    includeActivities,
+    typeFilters: filters,
     windowStartTs,
   });
   dayIntervalsMemo = {
     games,
     username,
     activities: actList,
-    includeBots,
-    includeActivities,
+    filterKey,
     windowStartTs,
     days,
     years: getYearsFromDayKeys(days.keys()),
@@ -883,6 +982,7 @@ function renderChart(games, username, activities, opts) {
   const empty = el("tod-empty");
   const tip = el("todTooltip");
   hideTooltip(tip);
+  syncFilterUI();
   syncColorModeUI();
 
   const { days, years } = getDayIntervals(games, username, activities, opts);
@@ -892,9 +992,10 @@ function renderChart(games, username, activities, opts) {
     const hasLoadedItems =
       (Array.isArray(games) && games.length > 0) ||
       (Array.isArray(activities) && activities.length > 0);
-    const filtersActive = !includeBotGames || !includeOtherActivities;
+    const filters = resolveTypeFilters(opts);
+    const filtersActive = TYPE_FILTER_KEYS.some((k) => !filters[k]);
     empty.textContent = hasLoadedItems && filtersActive
-      ? "All loaded games or activities are hidden by Settings filters."
+      ? "All loaded games or activities are hidden by the active filters."
       : "No games or activities found in loaded archives or profile data.";
     empty.style.display = "";
     return;
@@ -1223,20 +1324,11 @@ function isBackdropClick(dialog, e) {
   return e.clientX < rect.left || e.clientX > right || e.clientY < top || e.clientY > rect.bottom;
 }
 
-function saveBoolPreference(key, val) {
-  saveStringPreference(key, val ? "true" : "false");
-}
-
-function setActivitiesFilterStatus(message, isError) {
-  const node = el("activitiesFilterStatus");
-  if (node) setStatusMessage(node, message || "", isError);
-}
-
 async function lazyLoadSessionActivities() {
   if (!sessionUsername || sessionActivitiesFetched) return;
   const generation = sessionGeneration;
   sessionActivitiesFetched = true;
-  setActivitiesFilterStatus("Loading puzzles & profile activities...", false);
+  setStatusMessage(el("status"), "Loading puzzles & profile activities...", false);
   const res = await loadPlayerActivities(fetch, sessionUsername);
   if (generation !== sessionGeneration) return;
   sessionActivities = res.activities || [];
@@ -1247,30 +1339,44 @@ async function lazyLoadSessionActivities() {
       : null;
   updateStatusText();
   renderChart(sessionGames, sessionUsername, sessionActivities, getActiveWindowOptions());
-  const statusNode = el("status");
-  setActivitiesFilterStatus(statusNode ? statusNode.textContent : "", false);
   if (selectedHolidayRegion) {
     ensureHolidaysForActiveGames({ rerender: false });
   }
 }
 
-function handleVisibilityToggleChange(toggledKey) {
-  if (toggledKey === "activities" && includeOtherActivities && sessionUsername && !sessionActivitiesFetched && sessionActivities.length === 0) {
-    lazyLoadSessionActivities();
-    return;
-  }
+function handleFilterChange(announcement) {
+  syncFilterUI();
+  syncColorModeUI();
+  setFilterAnnouncement(announcement);
   const hasData = sessionGames.length > 0 || sessionActivities.length > 0;
-  if (!hasData) {
-    setActivitiesFilterStatus("", false);
-    return;
+  if (hasData) {
+    updateStatusText();
+    renderChart(sessionGames, sessionUsername, sessionActivities, getActiveWindowOptions());
   }
-  updateStatusText();
-  renderChart(sessionGames, sessionUsername, sessionActivities, getActiveWindowOptions());
-  const statusNode = el("status");
-  setActivitiesFilterStatus(statusNode ? statusNode.textContent : "", false);
-  if (selectedHolidayRegion) {
+  if (areAnyActivitiesEnabled() && sessionUsername && !sessionActivitiesFetched && sessionActivities.length === 0) {
+    lazyLoadSessionActivities();
+  } else if (hasData && selectedHolidayRegion) {
     ensureHolidaysForActiveGames({ rerender: false });
   }
+}
+
+function toggleTypeFilter(key) {
+  if (!TYPE_FILTER_KEYS.includes(key)) return;
+  activeTypeFilters[key] = !activeTypeFilters[key];
+  saveTypeFilters();
+  const entry = TYPE_FILTER_BUTTONS.find((item) => item[1] === key);
+  const label = entry ? entry[2] : key;
+  handleFilterChange(`${label} ${activeTypeFilters[key] ? "shown" : "hidden"}.`);
+}
+
+function applyTypeFilterPreset(presetKey) {
+  const preset = TYPE_FILTER_PRESETS[presetKey];
+  if (!preset) return;
+  activeTypeFilters = { ...preset };
+  saveTypeFilters();
+  const entry = TYPE_FILTER_PRESET_BUTTONS.find((item) => item[1] === presetKey);
+  const label = entry ? entry[2] : presetKey;
+  handleFilterChange(`Showing ${label}.`);
 }
 
 function initSettingsUI() {
@@ -1295,18 +1401,42 @@ function initSettingsUI() {
     if (getHolidayRegion(saved)) {
       selectedHolidayRegion = saved;
     }
-    if (readStorageItem(storage, INCLUDE_BOTS_STORAGE_KEY) === "false") {
-      includeBotGames = false;
+
+    const savedFiltersRaw = readStorageItem(storage, TYPE_FILTERS_STORAGE_KEY);
+    let restoredFilters = false;
+    if (savedFiltersRaw) {
+      try {
+        const parsed = JSON.parse(savedFiltersRaw);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          const nextFilters = { ...TYPE_FILTER_PRESETS.all };
+          for (const key of TYPE_FILTER_KEYS) {
+            if (typeof parsed[key] === "boolean") {
+              nextFilters[key] = parsed[key];
+            }
+          }
+          activeTypeFilters = nextFilters;
+          restoredFilters = true;
+        }
+      } catch (_e) {
+        // Fall through to legacy keys / defaults on corrupt JSON
+      }
     }
-    if (readStorageItem(storage, INCLUDE_ACTIVITIES_STORAGE_KEY) === "false") {
-      includeOtherActivities = false;
+    if (!restoredFilters) {
+      if (readStorageItem(storage, INCLUDE_BOTS_STORAGE_KEY) === "false") {
+        activeTypeFilters.bot = false;
+      }
+      if (readStorageItem(storage, INCLUDE_ACTIVITIES_STORAGE_KEY) === "false") {
+        activeTypeFilters.puzzle = false;
+        activeTypeFilters.other = false;
+      }
     }
-    if (readStorageItem(storage, SHOW_OUTCOMES_STORAGE_KEY) === "false") {
-      showOutcomeIndicator = false;
-    }
+
     const savedColorMode = readStorageItem(storage, COLOR_MODE_STORAGE_KEY);
     if (savedColorMode && VALID_COLOR_MODES.has(savedColorMode)) {
       selectedColorMode = savedColorMode;
+    }
+    if (readStorageItem(storage, SHOW_OUTCOMES_STORAGE_KEY) === "false") {
+      selectedColorMode = "type";
     }
   }
 
@@ -1317,31 +1447,19 @@ function initSettingsUI() {
     });
   }
 
-  const botsCb = el("includeBotsCheckbox");
-  if (botsCb) {
-    botsCb.checked = includeBotGames;
-    botsCb.addEventListener("change", () => {
-      includeBotGames = Boolean(botsCb.checked);
-      saveBoolPreference(INCLUDE_BOTS_STORAGE_KEY, includeBotGames);
-      handleVisibilityToggleChange("bots");
+  for (const [id, key] of TYPE_FILTER_BUTTONS) {
+    const btn = el(id);
+    if (!btn || typeof btn.addEventListener !== "function") continue;
+    btn.addEventListener("click", () => {
+      toggleTypeFilter(key);
     });
   }
 
-  const activitiesCb = el("includeActivitiesCheckbox");
-  if (activitiesCb) {
-    activitiesCb.checked = includeOtherActivities;
-    activitiesCb.addEventListener("change", () => {
-      includeOtherActivities = Boolean(activitiesCb.checked);
-      saveBoolPreference(INCLUDE_ACTIVITIES_STORAGE_KEY, includeOtherActivities);
-      handleVisibilityToggleChange("activities");
-    });
-  }
-
-  const outcomesCb = el("showOutcomesCheckbox");
-  if (outcomesCb) {
-    outcomesCb.checked = showOutcomeIndicator;
-    outcomesCb.addEventListener("change", () => {
-      setShowOutcomeIndicator(outcomesCb.checked);
+  for (const [id, presetKey] of TYPE_FILTER_PRESET_BUTTONS) {
+    const btn = el(id);
+    if (!btn || typeof btn.addEventListener !== "function") continue;
+    btn.addEventListener("click", () => {
+      applyTypeFilterPreset(presetKey);
     });
   }
 
@@ -1372,6 +1490,7 @@ function initSettingsUI() {
     });
   });
 
+  syncFilterUI();
   syncColorModeUI();
   updateHolidayLegend(null);
 
@@ -1405,15 +1524,20 @@ function updateLoadMoreButton() {
 
 function updateStatusText() {
   const archiveWord = sessionArchivesLoaded === 1 ? "monthly archive" : "monthly archives";
-  const visibleGamesCount = includeBotGames
-    ? sessionGames.length
-    : sessionGames.filter((g) => !isBotGame(g)).length;
-  const hiddenBotsCount = sessionGames.length - visibleGamesCount;
+  const visibleGamesCount = sessionGames.filter((g) => isGameVisible(g)).length;
+  const hiddenGamesCount = sessionGames.length - visibleGamesCount;
   const ongoingCount = sessionGames.filter(
-    (g) => isOngoingGame(g) && (includeBotGames || !isBotGame(g))
+    (g) => isOngoingGame(g) && isGameVisible(g)
   ).length;
   const windowStartTs = getLoadedWindowStartTs(sessionArchives, sessionArchivesLoaded, sessionGames);
+  const allWindowActivitiesCount = filterActivitiesForWindow(
+    sessionActivities,
+    windowStartTs,
+    TYPE_FILTER_PRESETS.all
+  ).length;
   const visibleActivitiesCount = filterActivitiesForWindow(sessionActivities, windowStartTs).length;
+  const hiddenActivitiesCount = allWindowActivitiesCount - visibleActivitiesCount;
+  const totalHiddenCount = hiddenGamesCount + hiddenActivitiesCount;
 
   const noteParts = [];
   if (sessionOngoingError === "rate_limited") {
@@ -1422,7 +1546,7 @@ function updateStatusText() {
     noteParts.push("ongoing daily games unavailable");
   }
 
-  if (includeOtherActivities && sessionActivitiesError && sessionOngoingError !== "rate_limited") {
+  if (areAnyActivitiesEnabled() && sessionActivitiesError && sessionOngoingError !== "rate_limited") {
     const partialPrefix = sessionActivities.length > 0 ? "some " : "";
     if (sessionActivitiesError === "rate_limited") {
       noteParts.push(`${partialPrefix}profile activities skipped: rate limited`);
@@ -1431,7 +1555,7 @@ function updateStatusText() {
     }
   }
   const note = noteParts.length > 0 ? ` (${noteParts.join("; ")})` : "";
-  const hiddenNote = hiddenBotsCount > 0 ? ` (${hiddenBotsCount} bot hidden)` : "";
+  const hiddenNote = totalHiddenCount > 0 ? ` (${totalHiddenCount} hidden by filters)` : "";
   const actWord = visibleActivitiesCount === 1 ? "activity" : "activities";
 
   if (visibleGamesCount === 0 && visibleActivitiesCount > 0) {
@@ -1477,7 +1601,6 @@ async function loadArchivesForUser(username) {
   if (loadBtn) loadBtn.disabled = true;
 
   setStatusMessage(el("status"), "Loading archives...", false);
-  setActivitiesFilterStatus("", false);
   el("todChart").innerHTML = "";
   el("todChart").style.display = "none";
   el("tod-empty").style.display = "none";
@@ -1542,7 +1665,7 @@ async function loadArchivesForUser(username) {
     let activities = [];
     let activitiesRes = null;
     const anyRateLimited = rateLimited || Boolean(ongoingRes && ongoingRes.rateLimited);
-    if (!anyRateLimited && includeOtherActivities) {
+    if (!anyRateLimited && areAnyActivitiesEnabled()) {
       setStatusMessage(el("status"), "Loading puzzles & profile activities...", false);
       activitiesRes = await loadPlayerActivities(fetch, cleanUser);
       if (generation !== sessionGeneration) return;
@@ -1596,7 +1719,7 @@ async function loadArchivesForUser(username) {
       : ongoingRes && !ongoingRes.ok
         ? (ongoingRes.rateLimited ? "rate_limited" : "unavailable")
         : null;
-    sessionActivitiesError = !includeOtherActivities
+    sessionActivitiesError = !areAnyActivitiesEnabled()
       ? null
       : anyRateLimited
         ? "rate_limited"

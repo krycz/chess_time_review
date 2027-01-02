@@ -22,8 +22,8 @@ The app provides three linked views that share the loaded username (`?user=<user
 
 3. **Time of Day (`time_of_day.html`)**
    - Plots a 24-hour local wall-clock timeline per calendar day (handling midnight crossings and daylight-saving transitions), distinguishing bullet, blitz, rapid, and bot/coach live game spans, variant labels (e.g. Chess960), reconstructed move timestamps in finished and ongoing daily games, and dated Chess.com activities (puzzle/tactics and lesson rating milestones, club joins, account join date, and last-online time).
-   - Displays win, loss, draw, and ongoing outcome indicators with a **Color by** toggle (`Game type` | `Outcome` | `Both` top-cap overlay, defaulting to `Both`), persisted in `localStorage` and toggleable off completely via Settings (tooltips still include outcomes).
-   - Visually differentiates weekdays, weekends, and optional public holidays (configurable via a Settings dialog covering major countries and regions, including Swiss Canton Zurich), with Settings toggles to show/hide bot & coach games, puzzles/other activities, and game outcome indicators.
+   - Provides on-page **Show** filter chips (`Bullet`, `Blitz`, `Rapid`, `Daily`, `Bot / Coach`, `Puzzle`, `Other`) with quick presets (`All`, `Live only`, `Daily only`, `None`) and an on-page **Game outcome** selector (`Off` | `Top cap` | `Full color`, defaulting to `Top cap`), all persisted in `localStorage` (tooltips still include outcomes when set to `Off`).
+   - Visually differentiates weekdays, weekends, and optional public holidays (configurable via the Settings dialog covering major countries and regions, including Swiss Canton Zurich).
    - Keyboard-accessible markers with tooltips, one-click navigation into the Move-Time Visualizer for finished games, and direct Chess.com links for ongoing daily games and profile/stats/club activities.
    - Note: Chess.com's public read-only API does not expose individual puzzle solves, Puzzle Rush run timestamps, or unsaved Play-vs-Bot games; only archived bot/coach games and dated stats/profile/club milestones are plotted.
 
