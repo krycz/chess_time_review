@@ -18,6 +18,12 @@
   --tod-weekend-label: #1b6535;
   --tod-holiday-bg: #fce4ec;
   --tod-holiday-label: #9e2042;
+  --tod-outcome-win: #1e7e42;
+  --tod-outcome-loss: #c62828;
+  --tod-outcome-draw: #9c6500;
+  --tod-outcome-ongoing: #6a3fa0;
+  --tod-outcome-unknown: #0b6bcb;
+  --tod-activity-muted: #526071;
 }
 
 #loadMoreBtn { align-self: flex-start; }
@@ -32,6 +38,81 @@
   gap: 4px;
 }
 
+.tod-mode-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+.tod-mode-label {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: #374151;
+}
+.tod-segmented {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  max-width: 100%;
+  background: #f4f5f7;
+  border: 1px solid #c5cbd6;
+  border-radius: 7px;
+  padding: 2px;
+  gap: 2px;
+}
+.tod-seg-btn {
+  font-family: inherit;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #374151;
+  font-size: 0.82rem;
+  font-weight: 500;
+  min-height: 30px;
+  padding: 4px 11px;
+  border-radius: 5px;
+  cursor: pointer;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+.tod-seg-btn:hover {
+  background: #e6e9ef;
+  color: #111;
+}
+.tod-seg-btn[aria-checked="true"] {
+  background: #0b6bcb;
+  color: #fff;
+  box-shadow: 0 1px 2px rgba(11, 107, 203, 0.25);
+}
+.tod-seg-btn[aria-checked="true"]:hover {
+  background: #095cb0;
+  color: #fff;
+}
+.tod-seg-btn:focus-visible {
+  outline: 2px solid #111;
+  outline-offset: 1px;
+}
+@media (pointer: coarse), (max-width: 480px) {
+  .tod-seg-btn {
+    min-height: 36px;
+    padding: 6px 12px;
+  }
+}
+
+.legend { row-gap: 8px; }
+.tod-legend-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+.tod-legend-sublabel {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #4b5563;
+}
+.legend-hint { flex-basis: 100%; }
+
 .tod-swatch-bullet { background: var(--tod-bullet); }
 .tod-swatch-blitz { background: var(--tod-blitz); }
 .tod-swatch-rapid { background: var(--tod-rapid); }
@@ -40,10 +121,24 @@
 .tod-swatch-bot { background: var(--tod-bot); }
 .tod-swatch-puzzle { background: var(--tod-puzzle); border-radius: 999px; }
 .tod-swatch-activity { background: #fff; border: 2px solid var(--tod-activity); border-radius: 2px; box-sizing: border-box; }
+.tod-swatch-outcome-win { background: var(--tod-outcome-win); }
+.tod-swatch-outcome-loss { background: var(--tod-outcome-loss); }
+.tod-swatch-outcome-draw { background: var(--tod-outcome-draw); }
+.tod-swatch-outcome-ongoing { background: var(--tod-outcome-ongoing); }
+.tod-swatch-outcome-unknown { background: var(--tod-outcome-unknown); }
+.tod-swatch-puzzle-muted { background: var(--tod-activity-muted); border-radius: 999px; }
+.tod-swatch-activity-muted { background: #fff; border: 2px solid var(--tod-activity-muted); border-radius: 2px; box-sizing: border-box; }
+.tod-swatch-cap-win { background: linear-gradient(to bottom, var(--tod-outcome-win) 0 4px, #fff 4px 5px, #64748b 5px 100%); }
+.tod-swatch-cap-loss { background: linear-gradient(to bottom, var(--tod-outcome-loss) 0 4px, #fff 4px 5px, #64748b 5px 100%); }
+.tod-swatch-cap-draw { background: linear-gradient(to bottom, var(--tod-outcome-draw) 0 4px, #fff 4px 5px, #64748b 5px 100%); }
+.tod-swatch-cap-ongoing { background: linear-gradient(to bottom, var(--tod-outcome-ongoing) 0 4px, #fff 4px 5px, #64748b 5px 100%); }
 .tod-swatch-weekday { background: var(--tod-weekday-bg); box-shadow: inset 0 0 0 1px #c8cfd8; }
 .tod-swatch-weekend { background: var(--tod-weekend-bg); box-shadow: inset 0 0 0 1px #9ecfb0; }
 .tod-swatch-holiday { background: var(--tod-holiday-bg); box-shadow: inset 0 0 0 1px #eba7bd; }
 .legend-sep { width: 1px; height: 14px; background: #dadde2; display: inline-block; }
+@media (max-width: 480px) {
+  .legend-sep { display: none; }
+}
 
 .tod-chart { margin-top: 16px; overflow-x: auto; padding-right: 4px; }
 .tod-row { display: flex; align-items: center; height: 24px; min-width: 600px; }
@@ -85,21 +180,46 @@
 .tod-block, .tod-move {
   position: absolute; top: 0; height: 100%; cursor: pointer; text-decoration: none; display: block;
 }
-.tod-block { background: var(--tod-blitz); border-radius: 2px; min-width: 3px; }
-.tod-block-bullet { background: var(--tod-bullet); }
-.tod-block-blitz { background: var(--tod-blitz); }
-.tod-block-rapid { background: var(--tod-rapid); }
-.tod-block-bot { background: var(--tod-bot); }
-.tod-move { background: var(--tod-daily); min-width: 4px; z-index: 1; }
-.tod-move-ongoing { background: var(--tod-daily-ongoing); }
-.tod-move-bot { background: var(--tod-bot); }
+.tod-block { background: var(--tod-blitz); --tod-type-color: var(--tod-blitz); border-radius: 2px; min-width: 3px; }
+.tod-block-bullet { background: var(--tod-bullet); --tod-type-color: var(--tod-bullet); }
+.tod-block-blitz { background: var(--tod-blitz); --tod-type-color: var(--tod-blitz); }
+.tod-block-rapid { background: var(--tod-rapid); --tod-type-color: var(--tod-rapid); }
+.tod-block-bot { background: var(--tod-bot); --tod-type-color: var(--tod-bot); }
+.tod-move { background: var(--tod-daily); --tod-type-color: var(--tod-daily); min-width: 4px; z-index: 1; }
+.tod-move-ongoing { background: var(--tod-daily-ongoing); --tod-type-color: var(--tod-daily-ongoing); }
+.tod-move-bot { background: var(--tod-bot); --tod-type-color: var(--tod-bot); }
 .tod-move-bot.tod-move-ongoing,
 .tod-block-bot.tod-block-ongoing {
+  --tod-type-color: var(--tod-bot);
   background: linear-gradient(
     to bottom,
     var(--tod-daily-ongoing) 0 4px,
     #fff 4px 5px,
     var(--tod-bot) 5px 100%
+  );
+}
+.tod-block[data-outcome="win"], .tod-move[data-outcome="win"] { --tod-outcome-color: var(--tod-outcome-win); }
+.tod-block[data-outcome="loss"], .tod-move[data-outcome="loss"] { --tod-outcome-color: var(--tod-outcome-loss); }
+.tod-block[data-outcome="draw"], .tod-move[data-outcome="draw"] { --tod-outcome-color: var(--tod-outcome-draw); }
+.tod-block[data-outcome="ongoing"], .tod-move[data-outcome="ongoing"] { --tod-outcome-color: var(--tod-outcome-ongoing); }
+.tod-block[data-outcome="unknown"], .tod-move[data-outcome="unknown"] { --tod-outcome-color: var(--tod-outcome-unknown); }
+.tod-chart.tod-mode-outcome .tod-block[data-outcome],
+.tod-chart.tod-mode-outcome .tod-move[data-outcome] {
+  background: var(--tod-outcome-color, var(--tod-outcome-unknown));
+}
+.tod-chart.tod-mode-outcome .tod-activity-puzzle {
+  background: var(--tod-activity-muted);
+}
+.tod-chart.tod-mode-outcome .tod-activity-other {
+  border-color: var(--tod-activity-muted);
+}
+.tod-chart.tod-mode-both .tod-block[data-outcome]:not([data-outcome="unknown"]),
+.tod-chart.tod-mode-both .tod-move[data-outcome]:not([data-outcome="unknown"]) {
+  background: linear-gradient(
+    to bottom,
+    var(--tod-outcome-color) 0 4px,
+    #fff 4px 5px,
+    var(--tod-type-color, var(--tod-blitz)) 5px 100%
   );
 }
 .tod-activity {
@@ -136,7 +256,10 @@
   top: 10px;
   height: 7px;
 }
-.tod-block:hover, .tod-move:hover, .tod-activity:hover { filter: brightness(1.18); z-index: 4; }
+.tod-block:hover, .tod-move:hover, .tod-activity:hover {
+  box-shadow: 0 0 0 1.5px rgba(17, 24, 39, 0.72);
+  z-index: 4;
+}
 .tod-visually-hidden {
   position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px;
   overflow: hidden; clip: rect(0, 0, 0, 0); clip-path: inset(50%); white-space: nowrap; border: 0;
@@ -159,6 +282,9 @@
   border-radius: 10px;
   padding: 0;
   width: min(420px, calc(100vw - 28px));
+  max-height: calc(100vh - 24px);
+  max-height: calc(100dvh - 24px);
+  overflow: hidden;
   box-shadow: 0 16px 40px rgba(15, 23, 42, 0.22);
   color: #111;
   background: #fff;
@@ -170,6 +296,7 @@
 .settings-dialog-card {
   display: flex;
   flex-direction: column;
+  max-height: inherit;
 }
 .settings-dialog-header {
   display: flex;
@@ -199,6 +326,8 @@
 }
 .settings-dialog-body {
   padding: 14px 16px;
+  overflow-y: auto;
+  min-height: 0;
 }
 .settings-label {
   display: block;
@@ -280,4 +409,18 @@
 }
 .dialog-done-btn:hover {
   background: #095cb0;
+}
+
+@media (forced-colors: active) {
+  .tod-seg-btn[aria-checked="true"] {
+    border-color: Highlight;
+    background: Highlight;
+    color: HighlightText;
+  }
+  .legend-swatch,
+  .tod-block,
+  .tod-move,
+  .tod-activity {
+    forced-color-adjust: none;
+  }
 }

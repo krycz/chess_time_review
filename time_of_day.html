@@ -13,7 +13,7 @@
   <meta charset="utf-8" />
   <title>Chess.com Time of Day Timeline</title>
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <meta name="description" content="Visualize Chess.com playing times across the 24-hour day, distinguishing bullet, blitz, rapid, daily, bot/coach games, puzzles, and other Chess.com activities across weekdays, weekends, and public holidays." />
+  <meta name="description" content="Visualize Chess.com playing times across the 24-hour day, distinguishing bullet, blitz, rapid, daily, bot/coach games, wins/losses/draws, puzzles, and other Chess.com activities across weekdays, weekends, and public holidays." />
   <link rel="stylesheet" href="styles.css" />
   <link rel="stylesheet" href="time_of_day.css" />
 </head>
@@ -40,25 +40,56 @@
   </div>
 
   <span id="holidayAnnounce" class="tod-visually-hidden" role="status" aria-live="polite"></span>
+  <span id="colorModeAnnounce" class="tod-visually-hidden" role="status" aria-live="polite"></span>
 
-  <div class="legend" role="group" aria-label="Chart legend">
-    <span class="legend-item"><span class="legend-swatch tod-swatch-bullet"></span>Bullet</span>
-    <span class="legend-item"><span class="legend-swatch tod-swatch-blitz"></span>Blitz</span>
-    <span class="legend-item"><span class="legend-swatch tod-swatch-rapid"></span>Rapid</span>
-    <span class="legend-item"><span class="legend-swatch tod-swatch-daily"></span>Daily move</span>
-    <span class="legend-item"><span class="legend-swatch tod-swatch-daily-ongoing"></span>Ongoing daily move</span>
-    <span class="legend-item"><span class="legend-swatch tod-swatch-bot"></span>Bot / Coach</span>
-    <span class="legend-item"><span class="legend-swatch tod-swatch-puzzle"></span>Puzzle</span>
-    <span class="legend-item"><span class="legend-swatch tod-swatch-activity"></span>Other activity</span>
+  <div id="todModeBar" class="tod-mode-bar">
+    <span id="todModeLabel" class="tod-mode-label">Color by:</span>
+    <div class="tod-segmented" role="radiogroup" aria-labelledby="todModeLabel">
+      <button id="colorModeTypeBtn" type="button" class="tod-seg-btn" role="radio" aria-checked="false" aria-controls="todChart todLegend" tabindex="-1">Game type</button>
+      <button id="colorModeOutcomeBtn" type="button" class="tod-seg-btn" role="radio" aria-checked="false" aria-controls="todChart todLegend" tabindex="-1">Outcome</button>
+      <button id="colorModeBothBtn" type="button" class="tod-seg-btn" role="radio" aria-checked="true" aria-controls="todChart todLegend" tabindex="0">Both</button>
+    </div>
+  </div>
+
+  <div id="todLegend" class="legend" role="group" aria-label="Chart legend">
+    <span id="legendGameTypes" class="tod-legend-group">
+      <span class="legend-item"><span class="legend-swatch tod-swatch-bullet"></span>Bullet</span>
+      <span class="legend-item"><span class="legend-swatch tod-swatch-blitz"></span>Blitz</span>
+      <span class="legend-item"><span class="legend-swatch tod-swatch-rapid"></span>Rapid</span>
+      <span class="legend-item"><span class="legend-swatch tod-swatch-daily"></span>Daily move</span>
+      <span class="legend-item"><span class="legend-swatch tod-swatch-daily-ongoing"></span>Ongoing daily move</span>
+      <span class="legend-item"><span class="legend-swatch tod-swatch-bot"></span>Bot / Coach</span>
+      <span class="legend-item"><span class="legend-swatch tod-swatch-puzzle"></span>Puzzle</span>
+      <span class="legend-item"><span class="legend-swatch tod-swatch-activity"></span>Other activity</span>
+    </span>
+    <span id="legendOutcomesSolid" class="tod-legend-group" style="display:none">
+      <span class="legend-item"><span class="legend-swatch tod-swatch-outcome-win"></span>Win</span>
+      <span class="legend-item"><span class="legend-swatch tod-swatch-outcome-loss"></span>Loss</span>
+      <span class="legend-item"><span class="legend-swatch tod-swatch-outcome-draw"></span>Draw</span>
+      <span class="legend-item"><span class="legend-swatch tod-swatch-outcome-ongoing"></span>Ongoing</span>
+      <span class="legend-item"><span class="legend-swatch tod-swatch-outcome-unknown"></span>Unknown</span>
+      <span class="legend-item"><span class="legend-swatch tod-swatch-puzzle-muted"></span>Puzzle</span>
+      <span class="legend-item"><span class="legend-swatch tod-swatch-activity-muted"></span>Other activity</span>
+    </span>
+    <span id="legendOutcomeCapSep" class="legend-sep" aria-hidden="true"></span>
+    <span id="legendOutcomeCaps" class="tod-legend-group">
+      <span class="tod-legend-sublabel">Outcome top cap:</span>
+      <span class="legend-item"><span class="legend-swatch tod-swatch-cap-win"></span>Win</span>
+      <span class="legend-item"><span class="legend-swatch tod-swatch-cap-loss"></span>Loss</span>
+      <span class="legend-item"><span class="legend-swatch tod-swatch-cap-draw"></span>Draw</span>
+      <span class="legend-item"><span class="legend-swatch tod-swatch-cap-ongoing"></span>Ongoing</span>
+    </span>
     <span class="legend-sep" aria-hidden="true"></span>
-    <span class="legend-item"><span class="legend-swatch tod-swatch-weekday"></span>Weekday</span>
-    <span class="legend-item"><span class="legend-swatch tod-swatch-weekend"></span>Weekend</span>
-    <span id="holidayLegendItem" class="legend-item" style="display:none"><span class="legend-swatch tod-swatch-holiday"></span><span id="holidayLegendLabel">Public holiday</span></span>
+    <span id="legendDayTypes" class="tod-legend-group">
+      <span class="legend-item"><span class="legend-swatch tod-swatch-weekday"></span>Weekday</span>
+      <span class="legend-item"><span class="legend-swatch tod-swatch-weekend"></span>Weekend</span>
+      <span id="holidayLegendItem" class="legend-item" style="display:none"><span class="legend-swatch tod-swatch-holiday"></span><span id="holidayLegendLabel">Public holiday</span></span>
+    </span>
     <span class="legend-hint small">Click a finished game to review move times; click an ongoing game or activity to open on Chess.com.</span>
   </div>
 
   <div id="tod-empty" style="display:none">No games or activities found in loaded archives or profile data.</div>
-  <div id="todChart" class="tod-chart" style="display:none"></div>
+  <div id="todChart" class="tod-chart tod-mode-both" style="display:none"></div>
   <div id="todTooltip" class="tod-tooltip"></div>
 
   <dialog id="settingsDialog" class="settings-dialog" aria-labelledby="settingsDialogTitle">
@@ -86,6 +117,15 @@
           </label>
           <p id="activitiesSettingsHelp" class="settings-help small">Includes archived bot/coach games, puzzle &amp; lesson rating milestones, club joins, and last-online time. Individual puzzle solves and unsaved bot games are not exposed by Chess.com's public API.</p>
           <p id="activitiesFilterStatus" class="settings-status small" role="status" aria-live="polite"></p>
+        </fieldset>
+        <fieldset class="settings-section settings-fieldset">
+          <legend class="settings-label">Game outcomes</legend>
+          <label class="settings-checkbox">
+            <input id="showOutcomesCheckbox" type="checkbox" checked aria-describedby="outcomesSettingsHelp" />
+            <span>Show game outcome indicators</span>
+          </label>
+          <p id="outcomesSettingsHelp" class="settings-help small">Shows win, loss, draw, and ongoing indicators on games and daily moves along with the color-mode toggle. When turned off, the chart shows game types only (tooltips still include outcomes).</p>
+          <p id="outcomesFilterStatus" class="settings-status small" role="status" aria-live="polite"></p>
         </fieldset>
       </div>
       <div class="settings-dialog-footer">
