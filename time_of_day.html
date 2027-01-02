@@ -40,38 +40,68 @@
   </div>
 
   <span id="holidayAnnounce" class="tod-visually-hidden" role="status" aria-live="polite"></span>
+  <span id="filterAnnounce" class="tod-visually-hidden" role="status" aria-live="polite"></span>
   <span id="colorModeAnnounce" class="tod-visually-hidden" role="status" aria-live="polite"></span>
 
-  <div id="todModeBar" class="tod-mode-bar">
-    <span id="todModeLabel" class="tod-mode-label">Color by:</span>
-    <div class="tod-segmented" role="radiogroup" aria-labelledby="todModeLabel">
-      <button id="colorModeTypeBtn" type="button" class="tod-seg-btn" role="radio" aria-checked="false" aria-controls="todChart todLegend" tabindex="-1">Game type</button>
-      <button id="colorModeOutcomeBtn" type="button" class="tod-seg-btn" role="radio" aria-checked="false" aria-controls="todChart todLegend" tabindex="-1">Outcome</button>
-      <button id="colorModeBothBtn" type="button" class="tod-seg-btn" role="radio" aria-checked="true" aria-controls="todChart todLegend" tabindex="0">Both</button>
+  <div id="todControls" class="tod-controls">
+    <div id="todFilterBar" class="tod-control-row tod-filter-bar" role="group" aria-labelledby="todFilterLabel">
+      <span id="todFilterLabel" class="tod-control-label">Show:</span>
+      <div class="tod-filter-chips">
+        <button id="filterTypeBulletBtn" type="button" class="tod-filter-chip" data-filter-type="bullet" aria-pressed="true" aria-controls="todChart todLegend">
+          <span class="legend-swatch tod-swatch-bullet" aria-hidden="true"></span><span>Bullet</span>
+        </button>
+        <button id="filterTypeBlitzBtn" type="button" class="tod-filter-chip" data-filter-type="blitz" aria-pressed="true" aria-controls="todChart todLegend">
+          <span class="legend-swatch tod-swatch-blitz" aria-hidden="true"></span><span>Blitz</span>
+        </button>
+        <button id="filterTypeRapidBtn" type="button" class="tod-filter-chip" data-filter-type="rapid" aria-pressed="true" aria-controls="todChart todLegend">
+          <span class="legend-swatch tod-swatch-rapid" aria-hidden="true"></span><span>Rapid</span>
+        </button>
+        <button id="filterTypeDailyBtn" type="button" class="tod-filter-chip" data-filter-type="daily" aria-pressed="true" aria-controls="todChart todLegend">
+          <span class="legend-swatch tod-swatch-daily" aria-hidden="true"></span><span>Daily</span>
+        </button>
+        <button id="filterTypeBotBtn" type="button" class="tod-filter-chip" data-filter-type="bot" aria-pressed="true" aria-controls="todChart todLegend" title="Archived bot and coach games (unsaved Play-vs-Bot games are not exposed by Chess.com's public API)">
+          <span class="legend-swatch tod-swatch-bot" aria-hidden="true"></span><span>Bot / Coach</span>
+        </button>
+        <button id="filterTypePuzzleBtn" type="button" class="tod-filter-chip" data-filter-type="puzzle" aria-pressed="true" aria-controls="todChart todLegend" title="Puzzle rating milestones (individual puzzle solves are not exposed by Chess.com's public API)">
+          <span class="legend-swatch tod-swatch-puzzle" aria-hidden="true"></span><span>Puzzle</span>
+        </button>
+        <button id="filterTypeOtherBtn" type="button" class="tod-filter-chip" data-filter-type="other" aria-pressed="true" aria-controls="todChart todLegend" title="Lesson rating milestones, club joins, account join date, and last-online time">
+          <span class="legend-swatch tod-swatch-activity" aria-hidden="true"></span><span>Other</span>
+        </button>
+      </div>
+      <span class="tod-filter-sep" aria-hidden="true"></span>
+      <div class="tod-filter-presets" role="group" aria-label="Quick game type presets">
+        <button id="filterPresetAllBtn" type="button" class="tod-preset-btn is-active" aria-controls="todChart todLegend">All</button>
+        <button id="filterPresetLiveBtn" type="button" class="tod-preset-btn" aria-controls="todChart todLegend">Live only</button>
+        <button id="filterPresetDailyBtn" type="button" class="tod-preset-btn" aria-controls="todChart todLegend">Daily only</button>
+        <button id="filterPresetNoneBtn" type="button" class="tod-preset-btn" aria-controls="todChart todLegend">None</button>
+      </div>
+    </div>
+
+    <div id="todModeBar" class="tod-control-row tod-mode-bar">
+      <span id="todModeLabel" class="tod-control-label">Game outcome:</span>
+      <div class="tod-segmented" role="radiogroup" aria-labelledby="todModeLabel">
+        <button id="colorModeTypeBtn" type="button" class="tod-seg-btn" role="radio" aria-checked="false" aria-controls="todChart todLegend" tabindex="-1" title="Hide game outcomes (color by game type only)">Off</button>
+        <button id="colorModeBothBtn" type="button" class="tod-seg-btn" role="radio" aria-checked="true" aria-controls="todChart todLegend" tabindex="0" title="Show game type with outcome top cap">Top cap</button>
+        <button id="colorModeOutcomeBtn" type="button" class="tod-seg-btn" role="radio" aria-checked="false" aria-controls="todChart todLegend" tabindex="-1" title="Color markers by win, loss, draw, or ongoing outcome">Full color</button>
+      </div>
     </div>
   </div>
 
   <div id="todLegend" class="legend" role="group" aria-label="Chart legend">
-    <span id="legendGameTypes" class="tod-legend-group">
-      <span class="legend-item"><span class="legend-swatch tod-swatch-bullet"></span>Bullet</span>
-      <span class="legend-item"><span class="legend-swatch tod-swatch-blitz"></span>Blitz</span>
-      <span class="legend-item"><span class="legend-swatch tod-swatch-rapid"></span>Rapid</span>
-      <span class="legend-item"><span class="legend-swatch tod-swatch-daily"></span>Daily move</span>
+    <span id="legendOngoingDaily" class="tod-legend-group">
       <span class="legend-item"><span class="legend-swatch tod-swatch-daily-ongoing"></span>Ongoing daily move</span>
-      <span class="legend-item"><span class="legend-swatch tod-swatch-bot"></span>Bot / Coach</span>
-      <span class="legend-item"><span class="legend-swatch tod-swatch-puzzle"></span>Puzzle</span>
-      <span class="legend-item"><span class="legend-swatch tod-swatch-activity"></span>Other activity</span>
     </span>
+    <span id="legendOngoingDailySep" class="legend-sep" aria-hidden="true"></span>
     <span id="legendOutcomesSolid" class="tod-legend-group" style="display:none">
       <span class="legend-item"><span class="legend-swatch tod-swatch-outcome-win"></span>Win</span>
       <span class="legend-item"><span class="legend-swatch tod-swatch-outcome-loss"></span>Loss</span>
       <span class="legend-item"><span class="legend-swatch tod-swatch-outcome-draw"></span>Draw</span>
       <span class="legend-item"><span class="legend-swatch tod-swatch-outcome-ongoing"></span>Ongoing</span>
       <span class="legend-item"><span class="legend-swatch tod-swatch-outcome-unknown"></span>Unknown</span>
-      <span class="legend-item"><span class="legend-swatch tod-swatch-puzzle-muted"></span>Puzzle</span>
-      <span class="legend-item"><span class="legend-swatch tod-swatch-activity-muted"></span>Other activity</span>
+      <span id="legendOutcomesPuzzle" class="legend-item"><span class="legend-swatch tod-swatch-puzzle-muted"></span>Puzzle</span>
+      <span id="legendOutcomesOther" class="legend-item"><span class="legend-swatch tod-swatch-activity-muted"></span>Other activity</span>
     </span>
-    <span id="legendOutcomeCapSep" class="legend-sep" aria-hidden="true"></span>
     <span id="legendOutcomeCaps" class="tod-legend-group">
       <span class="tod-legend-sublabel">Outcome top cap:</span>
       <span class="legend-item"><span class="legend-swatch tod-swatch-cap-win"></span>Win</span>
@@ -79,7 +109,7 @@
       <span class="legend-item"><span class="legend-swatch tod-swatch-cap-draw"></span>Draw</span>
       <span class="legend-item"><span class="legend-swatch tod-swatch-cap-ongoing"></span>Ongoing</span>
     </span>
-    <span class="legend-sep" aria-hidden="true"></span>
+    <span id="legendDayTypesSep" class="legend-sep" aria-hidden="true"></span>
     <span id="legendDayTypes" class="tod-legend-group">
       <span class="legend-item"><span class="legend-swatch tod-swatch-weekday"></span>Weekday</span>
       <span class="legend-item"><span class="legend-swatch tod-swatch-weekend"></span>Weekend</span>
@@ -105,28 +135,6 @@
         </select>
         <p id="holidaySettingsHelp" class="settings-help small">Loads official public holidays for the selected country or region and highlights them on the timeline.</p>
         <p id="holidayStatus" class="settings-status small" role="status" aria-live="polite"></p>
-        <fieldset class="settings-section settings-fieldset">
-          <legend class="settings-label">Activities shown</legend>
-          <label class="settings-checkbox">
-            <input id="includeBotsCheckbox" type="checkbox" checked aria-describedby="activitiesSettingsHelp" />
-            <span>Include bot &amp; coach games</span>
-          </label>
-          <label class="settings-checkbox">
-            <input id="includeActivitiesCheckbox" type="checkbox" checked aria-describedby="activitiesSettingsHelp" />
-            <span>Include puzzles &amp; other Chess.com activities</span>
-          </label>
-          <p id="activitiesSettingsHelp" class="settings-help small">Includes archived bot/coach games, puzzle &amp; lesson rating milestones, club joins, and last-online time. Individual puzzle solves and unsaved bot games are not exposed by Chess.com's public API.</p>
-          <p id="activitiesFilterStatus" class="settings-status small" role="status" aria-live="polite"></p>
-        </fieldset>
-        <fieldset class="settings-section settings-fieldset">
-          <legend class="settings-label">Game outcomes</legend>
-          <label class="settings-checkbox">
-            <input id="showOutcomesCheckbox" type="checkbox" checked aria-describedby="outcomesSettingsHelp" />
-            <span>Show game outcome indicators</span>
-          </label>
-          <p id="outcomesSettingsHelp" class="settings-help small">Shows win, loss, draw, and ongoing indicators on games and daily moves along with the color-mode toggle. When turned off, the chart shows game types only (tooltips still include outcomes).</p>
-          <p id="outcomesFilterStatus" class="settings-status small" role="status" aria-live="polite"></p>
-        </fieldset>
       </div>
       <div class="settings-dialog-footer">
         <button id="doneSettingsBtn" type="button" class="dialog-done-btn">Done</button>
