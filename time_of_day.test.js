@@ -241,6 +241,8 @@ test("settings dialog loads Swiss canton Zurich (CH-ZH) public holidays and high
     { start_time: tsLocal(2026, 12, 26), end_time: tsLocal(2026, 12, 26) + 600, time_class: "blitz", id: "dec26" }, // Sat Stephanstag (CH-ZH)
   ];
   context.renderChart(games, "Alice");
+  context.__games = games;
+  runIn(context, "sessionUsername = 'Alice'; sessionGames = __games;");
 
   // Initially holidays are off
   expect(el("holidayLegendItem").style.display).toBe("none");
@@ -286,14 +288,18 @@ test("falls back to built-in Swiss/Zurich calendar when offline and surfaces err
   const failingFetch = jest.fn(async () => ({ ok: false, status: 503 }));
   const { context, el } = setupChart({ fetch: failingFetch });
 
+  const goodFriday2026 = new Date(2026, 3, 3, 15, 0).getTime() / 1000;
+  const games = [
+    { start_time: goodFriday2026, end_time: goodFriday2026 + 600, time_class: "rapid", id: "gf" },
+  ];
+  context.__games = games;
+  runIn(context, "sessionUsername = 'Alice'; sessionGames = __games;");
+
   await context.setHolidayRegion("CH-ZH");
   expect(el("holidayStatus").textContent).toContain("Loaded 9 public holidays for Switzerland — Canton Zurich");
   expect(el("holidayStatus").textContent).toContain("(offline calendar)");
 
-  const goodFriday2026 = new Date(2026, 3, 3, 15, 0).getTime() / 1000;
-  context.renderChart([
-    { start_time: goodFriday2026, end_time: goodFriday2026 + 600, time_class: "rapid", id: "gf" },
-  ], "Alice");
+  context.renderChart(games, "Alice");
   const row = el("todChart").children[1];
   expect(row.className).toBe("tod-row tod-row-weekday tod-row-holiday");
   expect(row.children[0].attributes["data-holiday"]).toBe("Good Friday (Karfreitag)");
@@ -368,9 +374,10 @@ function okJson(payload) {
 const tsLocal = (y, m, d, h = 11) => new Date(y, m - 1, d, h, 0).getTime() / 1000;
 
 test("offline Swiss fallback is cached separately, keeps its offline note, and retries the live API after backoff", async () => {
+  const currentYear = new Date().getFullYear();
   let online = false;
   const livePayload = [
-    { date: "2026-01-01", name: "New Year's Day", localName: "Neujahr", global: true, counties: null, types: ["Public"] },
+    { date: `${currentYear}-01-01`, name: "New Year's Day", localName: "Neujahr", global: true, counties: null, types: ["Public"] },
   ];
   const fetchMock = jest.fn(async () => (online ? okJson(livePayload) : { ok: false, status: 503 }));
   const { context, el, sessionStorage } = setupChart({ fetch: fetchMock });
@@ -391,8 +398,8 @@ test("offline Swiss fallback is cached separately, keeps its offline note, and r
   runIn(context, "holidayFallbackCache.forEach((v) => { v.createdAt -= HOLIDAY_FALLBACK_RETRY_MS + 1; });");
   await context.setHolidayRegion("CH-ZH");
   expect(fetchMock).toHaveBeenCalledTimes(2);
-  expect(el("holidayStatus").textContent).toBe("Loaded 1 public holiday for Switzerland — Canton Zurich (2026).");
-  expect(sessionStorage.getItem("chess_time_holidays:v1:CH:2026")).not.toBeNull();
+  expect(el("holidayStatus").textContent).toBe(`Loaded 1 public holiday for Switzerland — Canton Zurich (${currentYear}).`);
+  expect(sessionStorage.getItem(`chess_time_holidays:v1:CH:${currentYear}`)).not.toBeNull();
 });
 
 test("holiday requests time out via AbortController so a hung request cannot wedge the loader", async () => {
@@ -473,9 +480,10 @@ test("switching to an uncached region clears the previous region's highlights im
 });
 
 test("holiday cache: sessionStorage hits skip fetch, corrupt entries are evicted, malformed fields never throw, inflight is deduplicated", async () => {
+  const currentYear = new Date().getFullYear();
   const sessionStorage = makeStorage();
-  sessionStorage.setItem("chess_time_holidays:v1:DE:2026", JSON.stringify([
-    { date: "2026-10-03", name: 42, localName: "Tag der Deutschen Einheit", global: true, counties: null, types: ["Public"] },
+  sessionStorage.setItem(`chess_time_holidays:v1:DE:${currentYear}`, JSON.stringify([
+    { date: `${currentYear}-10-03`, name: 42, localName: "Tag der Deutschen Einheit", global: true, counties: null, types: ["Public"] },
     { date: "bad-date", name: "Broken" },
     null,
   ]));
@@ -488,7 +496,7 @@ test("holiday cache: sessionStorage hits skip fetch, corrupt entries are evicted
 
   await context.setHolidayRegion("DE");
   expect(fetchMock).not.toHaveBeenCalled();
-  expect(el("holidayStatus").textContent).toBe("Loaded 1 public holiday for Germany (2026).");
+  expect(el("holidayStatus").textContent).toBe(`Loaded 1 public holiday for Germany (${currentYear}).`);
 
   const [a, b] = await Promise.all([
     context.fetchHolidayYearEntries("FR", 2026),
@@ -556,7 +564,7 @@ test("non-empty malformed holiday payload triggers Swiss fallback for CH-ZH and 
   expect(el("holidayStatus").textContent).toBe("Could not load public holidays for United States.");
   expect(el("holidayStatus").classList.contains("error")).toBe(true);
   expect(el("holidayLegendItem").style.display).toBe("none");
-  expect(runIn(context, "holidayYearCache.has('US:2026')")).toBe(false);
+  expect(runIn(context, `holidayYearCache.has('US:${new Date().getFullYear()}')`)).toBe(false);
 });
 
 test("recovering from an expired Swiss offline fallback on openSettingsDialog re-renders chart with live data", async () => {
@@ -992,6 +1000,7 @@ test("annotates game, bot, and daily move markers with data-outcome while preser
     },
   });
   const base = new Date(2026, 0, 15, 10, 0, 0).getTime() / 1000;
+  const late = new Date(2026, 0, 15, 23, 50, 0).getTime() / 1000;
   const games = [
     {
       start_time: base,
@@ -1033,12 +1042,33 @@ test("annotates game, bot, and daily move markers with data-outcome while preser
       white: { username: "Alice", result: "win" },
       black: { username: "Bot", title: "BOT", result: "resigned" },
     },
+    {
+      is_ongoing: true,
+      last_activity: base + 3400,
+      time_class: "daily",
+      white: { username: "Alice" },
+      black: { username: "BotDaily", title: "BOT" },
+    },
+    {
+      start_time: base + 3500,
+      end_time: base + 4200,
+      time_class: "daily",
+      id: "df1",
+      white: { username: "Alice", result: "timeout" },
+      black: { username: "Heidi", result: "win" },
+      pgn: `[White "Alice"]
+[Black "Heidi"]
+[TimeControl "1/259200"]
+[Result "0-1"]
+
+1. e4 {[%clk 0:00:10]} 0-1`,
+    },
     utils.normalizeOngoingDailyGame({
       url: "https://www.chess.com/game/daily/555",
       white: "https://api.chess.com/pub/player/alice",
       black: "https://api.chess.com/pub/player/grace",
-      start_time: base + 3600,
-      last_activity: base + 4200,
+      start_time: base + 4500,
+      last_activity: base + 5100,
       time_control: "1/259200",
       time_class: "daily",
       pgn: `[White "Alice"]
@@ -1048,15 +1078,46 @@ test("annotates game, bot, and daily move markers with data-outcome while preser
 
 1. e4 {[%clk 72:00:00]} *`,
     }),
+    utils.normalizeOngoingDailyGame({
+      url: "https://www.chess.com/game/daily/556",
+      white: "https://api.chess.com/pub/player/ivy",
+      black: "https://api.chess.com/pub/player/jack",
+      start_time: base + 5200,
+      last_activity: base + 5600,
+      time_control: "1/259200",
+      time_class: "daily",
+      pgn: `[White "Ivy"]
+[Black "Jack"]
+[TimeControl "1/259200"]
+[Result "*"]
+
+1. e4 {[%clk 72:00:00]} *`,
+    }),
+    {
+      start_time: late,
+      end_time: late + 1200,
+      time_class: "rapid",
+      id: "m1",
+      white: { username: "Alice", result: "win" },
+      black: { username: "MidKnight", result: "resigned" },
+    },
   ];
   const activities = [
     { type: "puzzle", category: "puzzle", timestamp: base + 5400, label: "Puzzle peak", detail: "rating 1900", url: "https://www.chess.com/member/Alice/stats/puzzles" },
+    { type: "club", category: "other", timestamp: base + 7200, label: "Joined club", detail: "Zurich Chess", url: "https://www.chess.com/club/zurich-chess" },
   ];
 
   context.renderChart(games, "Alice", activities);
-  const markers = el("todChart").children[1].children[1].children;
-  expect(markers).toHaveLength(7);
+  const rows = el("todChart").children.slice(1); // newest-first: Jan 16, Jan 15
+  expect(rows).toHaveLength(2);
 
+  // Midnight-split interval preserves data-outcome on both days
+  const jan16Markers = rows[0].children[1].children;
+  expect(jan16Markers).toHaveLength(1);
+  expect(jan16Markers[0].className).toBe("tod-block tod-block-rapid");
+  expect(jan16Markers[0].attributes["data-outcome"]).toBe("win");
+
+  const markers = rows[1].children[1].children;
   expect(markers[0].className).toBe("tod-block tod-block-rapid");
   expect(markers[0].attributes["data-outcome"]).toBe("win");
   expect(markers[1].className).toBe("tod-block tod-block-blitz");
@@ -1067,77 +1128,157 @@ test("annotates game, bot, and daily move markers with data-outcome while preser
   expect(markers[3].attributes["data-outcome"]).toBe("unknown");
   expect(markers[4].className).toBe("tod-block tod-block-bot");
   expect(markers[4].attributes["data-outcome"]).toBe("win");
-  expect(markers[5].className).toBe("tod-move tod-move-ongoing");
+  expect(markers[5].className).toBe("tod-block tod-block-bot tod-block-ongoing");
   expect(markers[5].attributes["data-outcome"]).toBe("ongoing");
-  expect(markers[6].className).toBe("tod-activity tod-activity-puzzle");
-  expect(markers[6].attributes["data-outcome"]).toBeUndefined();
+  expect(markers[6].className).toBe("tod-move");
+  expect(markers[6].attributes["data-outcome"]).toBe("loss");
+  expect(markers[7].className).toBe("tod-move tod-move-ongoing");
+  expect(markers[7].attributes["data-outcome"]).toBe("ongoing");
+  // Midnight-split start segment on Jan 15
+  expect(markers[8].attributes["data-outcome"]).toBe("win");
+  // Activities omit data-outcome
+  expect(markers[9].className).toBe("tod-activity tod-activity-puzzle");
+  expect(markers[9].attributes["data-outcome"]).toBeUndefined();
+  expect(markers[10].className).toBe("tod-activity tod-activity-other");
+  expect(markers[10].attributes["data-outcome"]).toBeUndefined();
+
+  // Ongoing game with no matching username still includes (ongoing) in description
+  const ongoingUnknownUser = {
+    is_ongoing: true,
+    start_time: base,
+    last_activity: base + 600,
+    time_class: "rapid",
+    white: { username: "Ivy" },
+    black: { username: "Jack" },
+  };
+  const desc = context.buildMarkerDescription(
+    { kind: "game", isPoint: false, from: 0, to: 600, label: "rapid", game: ongoingUnknownUser },
+    "Alice",
+    { ongoing: true, outcome: "ongoing" }
+  );
+  expect(desc).toBe("rapid: 00:00–00:10 (ongoing)");
 });
 
-test("outcome indicator defaults to Both, toggles Color by modes and legends, and disables via Settings with persistence", () => {
+test("outcome indicator defaults to Both, supports radiogroup keyboard nav, disables from any mode, and persists resiliently", () => {
   const localStorage = makeStorage();
-  const { el } = setupChart({ localStorage });
+  const { context, document, el } = setupChart({ localStorage });
+
+  function expectRadioState(activeMode) {
+    const map = {
+      type: el("colorModeTypeBtn"),
+      outcome: el("colorModeOutcomeBtn"),
+      both: el("colorModeBothBtn"),
+    };
+    for (const [mode, btn] of Object.entries(map)) {
+      const active = mode === activeMode;
+      expect(btn.attributes["aria-checked"]).toBe(active ? "true" : "false");
+      expect(btn.tabIndex).toBe(active ? 0 : -1);
+    }
+  }
 
   // Defaults: outcome indicator enabled, Both mode active
   expect(el("showOutcomesCheckbox").checked).toBe(true);
   expect(el("todModeBar").style.display).toBe("");
-  expect(el("colorModeTypeBtn").attributes["aria-pressed"]).toBe("false");
-  expect(el("colorModeOutcomeBtn").attributes["aria-pressed"]).toBe("false");
-  expect(el("colorModeBothBtn").attributes["aria-pressed"]).toBe("true");
+  expectRadioState("both");
   expect(el("todChart").classList.contains("tod-mode-both")).toBe(true);
   expect(el("legendGameTypes").style.display).toBe("");
   expect(el("legendOutcomeCaps").style.display).toBe("");
+  expect(el("legendOutcomeCapSep").style.display).toBe("");
   expect(el("legendOutcomesSolid").style.display).toBe("none");
 
-  // Switch to Outcome mode
-  el("colorModeOutcomeBtn").listeners.click();
-  expect(localStorage.getItem("chess_time_tod_color_mode")).toBe("outcome");
-  expect(el("colorModeOutcomeBtn").attributes["aria-pressed"]).toBe("true");
-  expect(el("todChart").classList.contains("tod-mode-outcome")).toBe(true);
-  expect(el("todChart").classList.contains("tod-mode-both")).toBe(false);
-  expect(el("legendGameTypes").style.display).toBe("none");
-  expect(el("legendOutcomeCaps").style.display).toBe("none");
-  expect(el("legendOutcomesSolid").style.display).toBe("");
-
-  // Switch to Game type mode
-  el("colorModeTypeBtn").listeners.click();
-  expect(localStorage.getItem("chess_time_tod_color_mode")).toBe("type");
-  expect(el("todChart").classList.contains("tod-mode-type")).toBe(true);
-  expect(el("legendGameTypes").style.display).toBe("");
-  expect(el("legendOutcomeCaps").style.display).toBe("none");
-  expect(el("legendOutcomesSolid").style.display).toBe("none");
-
-  // Disable outcome indicator in Settings -> hides mode bar and forces Game type mode
+  // Disable directly from Both mode (non-vacuous check!) -> flips to type mode & hides mode bar
   el("showOutcomesCheckbox").checked = false;
   el("showOutcomesCheckbox").listeners.change();
   expect(localStorage.getItem("chess_time_tod_show_outcomes")).toBe("false");
   expect(el("todModeBar").style.display).toBe("none");
   expect(el("todChart").classList.contains("tod-mode-type")).toBe(true);
+  expect(el("todChart").classList.contains("tod-mode-both")).toBe(false);
   expect(el("legendGameTypes").style.display).toBe("");
   expect(el("legendOutcomeCaps").style.display).toBe("none");
+  expect(el("legendOutcomeCapSep").style.display).toBe("none");
   expect(el("legendOutcomesSolid").style.display).toBe("none");
+  expect(el("outcomesFilterStatus").textContent).toContain("hidden");
 
-  // Reloading restores disabled outcome indicator and ignores invalid saved color mode
-  const reloadedDisabled = setupChart({ localStorage });
-  expect(reloadedDisabled.el("showOutcomesCheckbox").checked).toBe(false);
-  expect(reloadedDisabled.el("todModeBar").style.display).toBe("none");
-  expect(reloadedDisabled.el("todChart").classList.contains("tod-mode-type")).toBe(true);
+  // setColorMode while disabled is ignored
+  context.setColorMode("outcome");
+  expect(localStorage.getItem("chess_time_tod_color_mode")).toBeNull();
 
-  // Re-enabling outcome indicator promotes "type" back to "both" so outcomes visibly return
-  reloadedDisabled.el("showOutcomesCheckbox").checked = true;
-  reloadedDisabled.el("showOutcomesCheckbox").listeners.change();
-  expect(localStorage.getItem("chess_time_tod_show_outcomes")).toBe("true");
+  // Re-enable from Both -> restores Both
+  el("showOutcomesCheckbox").checked = true;
+  el("showOutcomesCheckbox").listeners.change();
+  expect(el("todModeBar").style.display).toBe("");
+  expectRadioState("both");
+  expect(el("todChart").classList.contains("tod-mode-both")).toBe(true);
+  expect(el("legendOutcomeCapSep").style.display).toBe("");
+
+  // Keyboard arrow navigation: Both + ArrowRight wraps to Game type
+  const preventDefault = jest.fn();
+  el("colorModeBothBtn").listeners.keydown({ key: "ArrowRight", preventDefault });
+  expect(preventDefault).toHaveBeenCalledTimes(1);
+  expect(document.activeElement).toBe(el("colorModeTypeBtn"));
+  expectRadioState("type");
+  expect(localStorage.getItem("chess_time_tod_color_mode")).toBe("type");
+  expect(el("colorModeAnnounce").textContent).toContain("Game type");
+
+  // End jumps to Both, ArrowLeft moves to Outcome
+  el("colorModeTypeBtn").listeners.keydown({ key: "End", preventDefault });
+  expectRadioState("both");
+  el("colorModeBothBtn").listeners.keydown({ key: "ArrowLeft", preventDefault });
+  expectRadioState("outcome");
+  expect(el("todChart").classList.contains("tod-mode-outcome")).toBe(true);
+  expect(el("legendGameTypes").style.display).toBe("none");
+  expect(el("legendOutcomeCaps").style.display).toBe("none");
+  expect(el("legendOutcomeCapSep").style.display).toBe("none");
+  expect(el("legendOutcomesSolid").style.display).toBe("");
+
+  // renderChart preserves active Outcome mode across re-renders
+  context.renderChart([], "Alice");
+  expect(el("todChart").classList.contains("tod-mode-outcome")).toBe(true);
+
+  // Disable directly from Outcome mode, reload, then re-enable -> restores Outcome (not Both!)
+  el("showOutcomesCheckbox").checked = false;
+  el("showOutcomesCheckbox").listeners.change();
+  expect(el("todChart").classList.contains("tod-mode-type")).toBe(true);
+  expect(el("legendOutcomesSolid").style.display).toBe("none");
+  const reloadedOutcomeOff = setupChart({ localStorage });
+  expect(reloadedOutcomeOff.el("showOutcomesCheckbox").checked).toBe(false);
+  expect(reloadedOutcomeOff.el("todModeBar").style.display).toBe("none");
+  reloadedOutcomeOff.el("showOutcomesCheckbox").checked = true;
+  reloadedOutcomeOff.el("showOutcomesCheckbox").listeners.change();
+  expect(reloadedOutcomeOff.el("todChart").classList.contains("tod-mode-outcome")).toBe(true);
+  expect(reloadedOutcomeOff.el("colorModeOutcomeBtn").attributes["aria-checked"]).toBe("true");
+  expect(reloadedOutcomeOff.el("legendOutcomesSolid").style.display).toBe("");
+
+  // Switch to Game type, disable, re-enable -> promotes type to Both
+  reloadedOutcomeOff.el("colorModeTypeBtn").listeners.click();
+  reloadedOutcomeOff.el("showOutcomesCheckbox").checked = false;
+  reloadedOutcomeOff.el("showOutcomesCheckbox").listeners.change();
+  reloadedOutcomeOff.el("showOutcomesCheckbox").checked = true;
+  reloadedOutcomeOff.el("showOutcomesCheckbox").listeners.change();
   expect(localStorage.getItem("chess_time_tod_color_mode")).toBe("both");
-  expect(reloadedDisabled.el("todModeBar").style.display).toBe("");
-  expect(reloadedDisabled.el("colorModeBothBtn").attributes["aria-pressed"]).toBe("true");
-  expect(reloadedDisabled.el("todChart").classList.contains("tod-mode-both")).toBe(true);
-  expect(reloadedDisabled.el("legendOutcomeCaps").style.display).toBe("");
+  expect(reloadedOutcomeOff.el("todChart").classList.contains("tod-mode-both")).toBe(true);
 
-  // Invalid stored color_mode falls back to default "both"
+  // Invalid setColorMode is ignored and invalid stored color_mode falls back to default "both"
+  reloadedOutcomeOff.context.setColorMode("neon-rainbow");
+  expect(localStorage.getItem("chess_time_tod_color_mode")).toBe("both");
   const badStorage = makeStorage();
   badStorage.setItem("chess_time_tod_color_mode", "neon-rainbow");
   const withBadMode = setupChart({ localStorage: badStorage });
-  expect(withBadMode.el("colorModeBothBtn").attributes["aria-pressed"]).toBe("true");
+  expect(withBadMode.el("colorModeBothBtn").attributes["aria-checked"]).toBe("true");
   expect(withBadMode.el("todChart").classList.contains("tod-mode-both")).toBe(true);
+
+  // A throwing getItem on an earlier key does not prevent reading later outcome preferences
+  const flakyStorage = {
+    getItem(key) {
+      if (key === "chess_time_tod_holiday_region") throw new Error("blocked");
+      if (key === "chess_time_tod_color_mode") return "outcome";
+      return null;
+    },
+    setItem() {},
+  };
+  const withFlakyStorage = setupChart({ localStorage: flakyStorage });
+  expect(withFlakyStorage.el("colorModeOutcomeBtn").attributes["aria-checked"]).toBe("true");
+  expect(withFlakyStorage.el("todChart").classList.contains("tod-mode-outcome")).toBe(true);
 });
 
 

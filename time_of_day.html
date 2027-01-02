@@ -40,13 +40,14 @@
   </div>
 
   <span id="holidayAnnounce" class="tod-visually-hidden" role="status" aria-live="polite"></span>
+  <span id="colorModeAnnounce" class="tod-visually-hidden" role="status" aria-live="polite"></span>
 
-  <div id="todModeBar" class="tod-mode-bar" role="group" aria-label="Color games by">
-    <span class="tod-mode-label">Color by:</span>
-    <div class="tod-segmented">
-      <button id="colorModeTypeBtn" type="button" class="tod-seg-btn" data-color-mode="type" aria-pressed="false">Game type</button>
-      <button id="colorModeOutcomeBtn" type="button" class="tod-seg-btn" data-color-mode="outcome" aria-pressed="false">Outcome</button>
-      <button id="colorModeBothBtn" type="button" class="tod-seg-btn" data-color-mode="both" aria-pressed="true">Both</button>
+  <div id="todModeBar" class="tod-mode-bar">
+    <span id="todModeLabel" class="tod-mode-label">Color by:</span>
+    <div class="tod-segmented" role="radiogroup" aria-labelledby="todModeLabel">
+      <button id="colorModeTypeBtn" type="button" class="tod-seg-btn" role="radio" aria-checked="false" aria-controls="todChart todLegend" tabindex="-1">Game type</button>
+      <button id="colorModeOutcomeBtn" type="button" class="tod-seg-btn" role="radio" aria-checked="false" aria-controls="todChart todLegend" tabindex="-1">Outcome</button>
+      <button id="colorModeBothBtn" type="button" class="tod-seg-btn" role="radio" aria-checked="true" aria-controls="todChart todLegend" tabindex="0">Both</button>
     </div>
   </div>
 
@@ -66,9 +67,11 @@
       <span class="legend-item"><span class="legend-swatch tod-swatch-outcome-loss"></span>Loss</span>
       <span class="legend-item"><span class="legend-swatch tod-swatch-outcome-draw"></span>Draw</span>
       <span class="legend-item"><span class="legend-swatch tod-swatch-outcome-ongoing"></span>Ongoing</span>
+      <span class="legend-item"><span class="legend-swatch tod-swatch-outcome-unknown"></span>Unknown</span>
       <span class="legend-item"><span class="legend-swatch tod-swatch-puzzle-muted"></span>Puzzle</span>
       <span class="legend-item"><span class="legend-swatch tod-swatch-activity-muted"></span>Other activity</span>
     </span>
+    <span id="legendOutcomeCapSep" class="legend-sep" aria-hidden="true"></span>
     <span id="legendOutcomeCaps" class="tod-legend-group">
       <span class="tod-legend-sublabel">Outcome top cap:</span>
       <span class="legend-item"><span class="legend-swatch tod-swatch-cap-win"></span>Win</span>
@@ -77,9 +80,11 @@
       <span class="legend-item"><span class="legend-swatch tod-swatch-cap-ongoing"></span>Ongoing</span>
     </span>
     <span class="legend-sep" aria-hidden="true"></span>
-    <span class="legend-item"><span class="legend-swatch tod-swatch-weekday"></span>Weekday</span>
-    <span class="legend-item"><span class="legend-swatch tod-swatch-weekend"></span>Weekend</span>
-    <span id="holidayLegendItem" class="legend-item" style="display:none"><span class="legend-swatch tod-swatch-holiday"></span><span id="holidayLegendLabel">Public holiday</span></span>
+    <span id="legendDayTypes" class="tod-legend-group">
+      <span class="legend-item"><span class="legend-swatch tod-swatch-weekday"></span>Weekday</span>
+      <span class="legend-item"><span class="legend-swatch tod-swatch-weekend"></span>Weekend</span>
+      <span id="holidayLegendItem" class="legend-item" style="display:none"><span class="legend-swatch tod-swatch-holiday"></span><span id="holidayLegendLabel">Public holiday</span></span>
+    </span>
     <span class="legend-hint small">Click a finished game to review move times; click an ongoing game or activity to open on Chess.com.</span>
   </div>
 
@@ -117,9 +122,10 @@
           <legend class="settings-label">Game outcomes</legend>
           <label class="settings-checkbox">
             <input id="showOutcomesCheckbox" type="checkbox" checked aria-describedby="outcomesSettingsHelp" />
-            <span>Show game outcome indicator</span>
+            <span>Show game outcome indicators</span>
           </label>
-          <p id="outcomesSettingsHelp" class="settings-help small">Displays win, loss, draw, and ongoing outcome indicators on games and daily moves, along with the color-mode toggle above the chart.</p>
+          <p id="outcomesSettingsHelp" class="settings-help small">Shows win, loss, draw, and ongoing indicators on games and daily moves along with the color-mode toggle. When turned off, the chart shows game types only (tooltips still include outcomes).</p>
+          <p id="outcomesFilterStatus" class="settings-status small" role="status" aria-live="polite"></p>
         </fieldset>
       </div>
       <div class="settings-dialog-footer">
