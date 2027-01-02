@@ -981,4 +981,164 @@ test("getLoadedWindowStartTs skips hidden bot games when determining activity wi
   expect(windowWithoutBots).toBeGreaterThan(oldBotStart);
 });
 
+test("annotates game, bot, and daily move markers with data-outcome while preserving className and omitting on activities", () => {
+  const { context, el } = setupChart({
+    extraContext: {
+      isBotGame: utils.isBotGame,
+      getPgnTag: utils.getPgnTag,
+      parseTimeControl: utils.parseTimeControl,
+      parseMovesWithClocks: utils.parseMovesWithClocks,
+      computeDurations: utils.computeDurations,
+    },
+  });
+  const base = new Date(2026, 0, 15, 10, 0, 0).getTime() / 1000;
+  const games = [
+    {
+      start_time: base,
+      end_time: base + 600,
+      time_class: "rapid",
+      id: "w1",
+      white: { username: "Alice", result: "win" },
+      black: { username: "Bob", result: "resigned" },
+    },
+    {
+      start_time: base + 900,
+      end_time: base + 1200,
+      time_class: "blitz",
+      id: "l1",
+      white: { username: "Alice", result: "checkmated" },
+      black: { username: "Carol", result: "win" },
+    },
+    {
+      start_time: base + 1500,
+      end_time: base + 1800,
+      time_class: "bullet",
+      id: "d1",
+      white: { username: "Alice", result: "agreed" },
+      black: { username: "Dave", result: "agreed" },
+    },
+    {
+      start_time: base + 2100,
+      end_time: base + 2400,
+      time_class: "rapid",
+      id: "u1",
+      white: { username: "Eve", result: "win" },
+      black: { username: "Frank", result: "resigned" },
+    },
+    {
+      start_time: base + 2700,
+      end_time: base + 3300,
+      time_class: "rapid",
+      id: "b1",
+      white: { username: "Alice", result: "win" },
+      black: { username: "Bot", title: "BOT", result: "resigned" },
+    },
+    utils.normalizeOngoingDailyGame({
+      url: "https://www.chess.com/game/daily/555",
+      white: "https://api.chess.com/pub/player/alice",
+      black: "https://api.chess.com/pub/player/grace",
+      start_time: base + 3600,
+      last_activity: base + 4200,
+      time_control: "1/259200",
+      time_class: "daily",
+      pgn: `[White "Alice"]
+[Black "Grace"]
+[TimeControl "1/259200"]
+[Result "*"]
+
+1. e4 {[%clk 72:00:00]} *`,
+    }),
+  ];
+  const activities = [
+    { type: "puzzle", category: "puzzle", timestamp: base + 5400, label: "Puzzle peak", detail: "rating 1900", url: "https://www.chess.com/member/Alice/stats/puzzles" },
+  ];
+
+  context.renderChart(games, "Alice", activities);
+  const markers = el("todChart").children[1].children[1].children;
+  expect(markers).toHaveLength(7);
+
+  expect(markers[0].className).toBe("tod-block tod-block-rapid");
+  expect(markers[0].attributes["data-outcome"]).toBe("win");
+  expect(markers[1].className).toBe("tod-block tod-block-blitz");
+  expect(markers[1].attributes["data-outcome"]).toBe("loss");
+  expect(markers[2].className).toBe("tod-block tod-block-bullet");
+  expect(markers[2].attributes["data-outcome"]).toBe("draw");
+  expect(markers[3].className).toBe("tod-block tod-block-rapid");
+  expect(markers[3].attributes["data-outcome"]).toBe("unknown");
+  expect(markers[4].className).toBe("tod-block tod-block-bot");
+  expect(markers[4].attributes["data-outcome"]).toBe("win");
+  expect(markers[5].className).toBe("tod-move tod-move-ongoing");
+  expect(markers[5].attributes["data-outcome"]).toBe("ongoing");
+  expect(markers[6].className).toBe("tod-activity tod-activity-puzzle");
+  expect(markers[6].attributes["data-outcome"]).toBeUndefined();
+});
+
+test("outcome indicator defaults to Both, toggles Color by modes and legends, and disables via Settings with persistence", () => {
+  const localStorage = makeStorage();
+  const { el } = setupChart({ localStorage });
+
+  // Defaults: outcome indicator enabled, Both mode active
+  expect(el("showOutcomesCheckbox").checked).toBe(true);
+  expect(el("todModeBar").style.display).toBe("");
+  expect(el("colorModeTypeBtn").attributes["aria-pressed"]).toBe("false");
+  expect(el("colorModeOutcomeBtn").attributes["aria-pressed"]).toBe("false");
+  expect(el("colorModeBothBtn").attributes["aria-pressed"]).toBe("true");
+  expect(el("todChart").classList.contains("tod-mode-both")).toBe(true);
+  expect(el("legendGameTypes").style.display).toBe("");
+  expect(el("legendOutcomeCaps").style.display).toBe("");
+  expect(el("legendOutcomesSolid").style.display).toBe("none");
+
+  // Switch to Outcome mode
+  el("colorModeOutcomeBtn").listeners.click();
+  expect(localStorage.getItem("chess_time_tod_color_mode")).toBe("outcome");
+  expect(el("colorModeOutcomeBtn").attributes["aria-pressed"]).toBe("true");
+  expect(el("todChart").classList.contains("tod-mode-outcome")).toBe(true);
+  expect(el("todChart").classList.contains("tod-mode-both")).toBe(false);
+  expect(el("legendGameTypes").style.display).toBe("none");
+  expect(el("legendOutcomeCaps").style.display).toBe("none");
+  expect(el("legendOutcomesSolid").style.display).toBe("");
+
+  // Switch to Game type mode
+  el("colorModeTypeBtn").listeners.click();
+  expect(localStorage.getItem("chess_time_tod_color_mode")).toBe("type");
+  expect(el("todChart").classList.contains("tod-mode-type")).toBe(true);
+  expect(el("legendGameTypes").style.display).toBe("");
+  expect(el("legendOutcomeCaps").style.display).toBe("none");
+  expect(el("legendOutcomesSolid").style.display).toBe("none");
+
+  // Disable outcome indicator in Settings -> hides mode bar and forces Game type mode
+  el("showOutcomesCheckbox").checked = false;
+  el("showOutcomesCheckbox").listeners.change();
+  expect(localStorage.getItem("chess_time_tod_show_outcomes")).toBe("false");
+  expect(el("todModeBar").style.display).toBe("none");
+  expect(el("todChart").classList.contains("tod-mode-type")).toBe(true);
+  expect(el("legendGameTypes").style.display).toBe("");
+  expect(el("legendOutcomeCaps").style.display).toBe("none");
+  expect(el("legendOutcomesSolid").style.display).toBe("none");
+
+  // Reloading restores disabled outcome indicator and ignores invalid saved color mode
+  const reloadedDisabled = setupChart({ localStorage });
+  expect(reloadedDisabled.el("showOutcomesCheckbox").checked).toBe(false);
+  expect(reloadedDisabled.el("todModeBar").style.display).toBe("none");
+  expect(reloadedDisabled.el("todChart").classList.contains("tod-mode-type")).toBe(true);
+
+  // Re-enabling outcome indicator promotes "type" back to "both" so outcomes visibly return
+  reloadedDisabled.el("showOutcomesCheckbox").checked = true;
+  reloadedDisabled.el("showOutcomesCheckbox").listeners.change();
+  expect(localStorage.getItem("chess_time_tod_show_outcomes")).toBe("true");
+  expect(localStorage.getItem("chess_time_tod_color_mode")).toBe("both");
+  expect(reloadedDisabled.el("todModeBar").style.display).toBe("");
+  expect(reloadedDisabled.el("colorModeBothBtn").attributes["aria-pressed"]).toBe("true");
+  expect(reloadedDisabled.el("todChart").classList.contains("tod-mode-both")).toBe(true);
+  expect(reloadedDisabled.el("legendOutcomeCaps").style.display).toBe("");
+
+  // Invalid stored color_mode falls back to default "both"
+  const badStorage = makeStorage();
+  badStorage.setItem("chess_time_tod_color_mode", "neon-rainbow");
+  const withBadMode = setupChart({ localStorage: badStorage });
+  expect(withBadMode.el("colorModeBothBtn").attributes["aria-pressed"]).toBe("true");
+  expect(withBadMode.el("todChart").classList.contains("tod-mode-both")).toBe(true);
+});
+
+
 

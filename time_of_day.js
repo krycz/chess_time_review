@@ -7,6 +7,9 @@ const MOVE_MARK_SECONDS = 300; // visual width of a daily-game move
 const HOLIDAY_REGION_STORAGE_KEY = "chess_time_tod_holiday_region";
 const INCLUDE_BOTS_STORAGE_KEY = "chess_time_tod_include_bots";
 const INCLUDE_ACTIVITIES_STORAGE_KEY = "chess_time_tod_include_activities";
+const SHOW_OUTCOMES_STORAGE_KEY = "chess_time_tod_show_outcomes";
+const COLOR_MODE_STORAGE_KEY = "chess_time_tod_color_mode";
+const VALID_COLOR_MODES = new Set(["type", "outcome", "both"]);
 const HOLIDAY_CACHE_PREFIX = "chess_time_holidays:v1:";
 const HOLIDAY_FETCH_TIMEOUT_MS = 10000;
 const HOLIDAY_FALLBACK_RETRY_MS = 60000; // retry the live API this long after an offline fallback
@@ -62,6 +65,8 @@ let sessionActivitiesFetched = false;
 
 let includeBotGames = true;
 let includeOtherActivities = true;
+let showOutcomeIndicator = true;
+let selectedColorMode = "both";
 let selectedHolidayRegion = "";
 let holidayGeneration = 0;
 const holidayYearCache = new Map(); // "${countryCode}:${year}" -> validated live Nager.Date entries
@@ -692,6 +697,85 @@ function getMarkerClassName(iv) {
   return "tod-block";
 }
 
+function getEffectiveColorMode() {
+  return showOutcomeIndicator ? selectedColorMode : "type";
+}
+
+function getMarkerOutcome(iv, username) {
+  if (!iv || iv.kind === "activity" || !iv.game) return null;
+  if (isOngoingGame(iv.game)) return "ongoing";
+  return getOutcomeClass(iv.game, username) || "unknown";
+}
+
+function syncColorModeUI() {
+  const mode = getEffectiveColorMode();
+  const modeBar = el("todModeBar");
+  if (modeBar && modeBar.style) {
+    modeBar.style.display = showOutcomeIndicator ? "" : "none";
+  }
+
+  const modeButtons = [
+    ["colorModeTypeBtn", "type"],
+    ["colorModeOutcomeBtn", "outcome"],
+    ["colorModeBothBtn", "both"],
+  ];
+  for (const [id, btnMode] of modeButtons) {
+    const btn = el(id);
+    if (btn && typeof btn.setAttribute === "function") {
+      btn.setAttribute("aria-pressed", mode === btnMode ? "true" : "false");
+    }
+  }
+
+  const chart = el("todChart");
+  if (chart && chart.classList && typeof chart.classList.toggle === "function") {
+    chart.classList.toggle("tod-mode-type", mode === "type");
+    chart.classList.toggle("tod-mode-outcome", mode === "outcome");
+    chart.classList.toggle("tod-mode-both", mode === "both");
+  }
+
+  const typesLegend = el("legendGameTypes");
+  if (typesLegend && typesLegend.style) {
+    typesLegend.style.display = mode === "outcome" ? "none" : "";
+  }
+  const solidLegend = el("legendOutcomesSolid");
+  if (solidLegend && solidLegend.style) {
+    solidLegend.style.display = mode === "outcome" ? "" : "none";
+  }
+  const capsLegend = el("legendOutcomeCaps");
+  if (capsLegend && capsLegend.style) {
+    capsLegend.style.display = mode === "both" ? "" : "none";
+  }
+}
+
+function saveStringPreference(key, val) {
+  const storage = getSafeLocalStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(key, String(val));
+  } catch (_e) {
+    // Ignore storage write errors
+  }
+}
+
+function setColorMode(mode) {
+  if (!VALID_COLOR_MODES.has(mode)) return;
+  selectedColorMode = mode;
+  saveStringPreference(COLOR_MODE_STORAGE_KEY, mode);
+  syncColorModeUI();
+}
+
+function setShowOutcomeIndicator(enabled) {
+  showOutcomeIndicator = Boolean(enabled);
+  saveBoolPreference(SHOW_OUTCOMES_STORAGE_KEY, showOutcomeIndicator);
+  if (showOutcomeIndicator && selectedColorMode === "type") {
+    selectedColorMode = "both";
+    saveStringPreference(COLOR_MODE_STORAGE_KEY, selectedColorMode);
+  }
+  const outcomesCb = el("showOutcomesCheckbox");
+  if (outcomesCb) outcomesCb.checked = showOutcomeIndicator;
+  syncColorModeUI();
+}
+
 function hideTooltip(tip) {
   if (tip) tip.style.display = "none";
 }
@@ -774,6 +858,7 @@ function renderChart(games, username, activities, opts) {
   empty.style.display = "none";
   chart.style.display = "";
   chart.innerHTML = "";
+  syncColorModeUI();
 
   const axis = document.createElement("div");
   axis.className = "tod-row tod-axis";
@@ -864,6 +949,10 @@ function renderChart(games, username, activities, opts) {
         if (activitySlots.has(iv)) markerClasses.push(`tod-activity-slot-${activitySlots.get(iv)}`);
       }
       b.className = markerClasses.join(" ");
+      const outcome = getMarkerOutcome(iv, username);
+      if (outcome && typeof b.setAttribute === "function") {
+        b.setAttribute("data-outcome", outcome);
+      }
       b.style.left = (iv.from / DAY_SECONDS * 100) + "%";
       b.style.width = ((iv.to - iv.from) / DAY_SECONDS * 100) + "%";
 
@@ -1176,6 +1265,13 @@ function initSettingsUI() {
       if (storage.getItem(INCLUDE_ACTIVITIES_STORAGE_KEY) === "false") {
         includeOtherActivities = false;
       }
+      if (storage.getItem(SHOW_OUTCOMES_STORAGE_KEY) === "false") {
+        showOutcomeIndicator = false;
+      }
+      const savedColorMode = storage.getItem(COLOR_MODE_STORAGE_KEY);
+      if (savedColorMode && VALID_COLOR_MODES.has(savedColorMode)) {
+        selectedColorMode = savedColorMode;
+      }
     } catch (_e) {
       // Ignore storage read errors
     }
@@ -1208,6 +1304,29 @@ function initSettingsUI() {
     });
   }
 
+  const outcomesCb = el("showOutcomesCheckbox");
+  if (outcomesCb) {
+    outcomesCb.checked = showOutcomeIndicator;
+    outcomesCb.addEventListener("change", () => {
+      setShowOutcomeIndicator(outcomesCb.checked);
+    });
+  }
+
+  const modeButtonBindings = [
+    ["colorModeTypeBtn", "type"],
+    ["colorModeOutcomeBtn", "outcome"],
+    ["colorModeBothBtn", "both"],
+  ];
+  for (const [id, mode] of modeButtonBindings) {
+    const btn = el(id);
+    if (btn && typeof btn.addEventListener === "function") {
+      btn.addEventListener("click", () => {
+        setColorMode(mode);
+      });
+    }
+  }
+
+  syncColorModeUI();
   updateHolidayLegend(null);
 
   el("settingsBtn").addEventListener("click", openSettingsDialog);
